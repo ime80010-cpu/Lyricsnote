@@ -1,4 +1,4 @@
-const STORAGE_KEY = "lyricnote_state_v4";
+const STORAGE_KEY = "lyricnote_state_v5";
 
 const AUTH_RULES = {
   MAX_ADMINS: 3, // 1 Main Admin + max 2 Co-Admins
@@ -13,7 +13,9 @@ const SHARE_CARD_THEMES = {
   vinyl: { bgTop: "#27272a", bgBottom: "#09090b", accent: "#f59e0b", sub: "#a1a1aa", text: "#fafafa" }
 };
 
-// Simple SHA-256 with fallback for non-HTTPS local files
+// Paste the "songs" array from lyricnote-backup.json here when publishing defaults
+const DEFAULT_SONGS = [];
+
 async function hashPassword(str) {
   if (window.crypto?.subtle) {
     const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
@@ -88,32 +90,22 @@ function clearLoginInputs() {
 }
 
 let state = {
-  songs: [
-    {
-      id: "s1",
-      title: "Khairiyat",
-      artist: "Arijit Singh",
-      lyrics: "Khairiyat pucho, kabhi to kaifiyat pucho\nTumhare bin deewane ka kya haal hai\nDil mera dekho, na meri haisiyat pucho\nTere bin ek din jaise sau saal hai",
-      notes: {
-        "Khairiyat pucho, kabhi to kaifiyat pucho": "Opening plea—asking not just how they are, but how they truly feel."
-      }
-    },
-    {
-      id: "s2",
-      title: "Tum Se Hi",
-      artist: "Mohit Chauhan",
-      lyrics: "Na hai ye pana, na khona hi hai\nTera na hona jane kyun hona hi hai\nTum se hi din hota hai\nSurmai shaam aati hai",
-      notes: {
-        "Tum se hi din hota hai": "Expresses how someone becomes the anchor of your entire day."
-      }
-    }
-  ],
+  songs: DEFAULT_SONGS,
   users: [],
   requests: [],
   suggestions: [],
   favorites: [],
-  logs: [],
-  recentIds: [],
+  logs: [
+    { time: "12/31/2026, 8:04:55 PM", who: "admin", action: 'Added song "Kesariya"' }
+  ],
+  recentIds: [
+    "s_1798214532894",
+    "s_1798180577082",
+    "s_1798210939040",
+    "s_1798180454179",
+    "s_1798181593212",
+    "s_1798180663837"
+  ],
   announcement: "",
   theme: "dark",
   bgPreset: "default",
@@ -135,6 +127,7 @@ async function initState() {
   }
   state.suggestions ??= [];
   state.favorites ??= [];
+  state.songs ??= [];
 
   if (!state.users.length) {
     const pw = await hashPassword("admin123");
@@ -427,7 +420,6 @@ function closeAllModals() {
   document.getElementById("note-popover").classList.add("hidden");
 }
 
-// ===== Event Bindings =====
 document.querySelectorAll(".close-modal").forEach(btn => btn.onclick = closeAllModals);
 document.getElementById("search-input").addEventListener("input", renderSongList);
 document.getElementById("clear-artist-filter").onclick = () => { activeArtistFilter = null; renderAll(); };
@@ -451,7 +443,6 @@ document.querySelectorAll("[data-accent]").forEach(btn => btn.onclick = () => {
   saveState();
 });
 
-// Export / Import
 document.getElementById("btn-export-json").onclick = () => {
   const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
@@ -466,7 +457,7 @@ document.getElementById("input-import-json").onchange = (e) => {
   reader.onload = () => {
     try {
       const parsed = JSON.parse(reader.result);
-      state = { ...state, ...parsed };
+      state = { ...state, ...parsed, sessionUser: null };
       state.suggestions ??= [];
       state.favorites ??= [];
       saveState();
@@ -480,7 +471,6 @@ document.getElementById("input-import-json").onchange = (e) => {
   reader.readAsText(file);
 };
 
-// Pin / Favorite Toggle
 document.getElementById("btn-pin-song")?.addEventListener("click", () => {
   if (!currentSongId) return;
   if (state.favorites.includes(currentSongId)) {
@@ -493,7 +483,6 @@ document.getElementById("btn-pin-song")?.addEventListener("click", () => {
   renderSongList();
 });
 
-// Multi-Line Selection Controls
 document.getElementById("btn-select-lines")?.addEventListener("click", () => {
   const song = state.songs.find(s => s.id === currentSongId);
   if (!song) return;
@@ -510,7 +499,6 @@ document.getElementById("btn-clear-selection")?.addEventListener("click", () => 
   if (song) renderSongLyrics(song);
 });
 
-// Share Card Builder (Themes + Multi-Line Select + PNG)
 function buildSharePayload(song) {
   const lines = song.lyrics.split("\n");
   if (selectedLineIndices.length) {
@@ -607,7 +595,6 @@ function openShareModalForCurrentSong() {
 document.getElementById("btn-share-card").onclick = openShareModalForCurrentSong;
 document.getElementById("btn-share-selected")?.addEventListener("click", openShareModalForCurrentSong);
 
-// Profile / Username Change
 document.getElementById("btn-profile")?.addEventListener("click", () => {
   const me = getCurrentUser();
   if (!me) return;
@@ -655,7 +642,6 @@ document.getElementById("form-profile-username")?.addEventListener("submit", (e)
   alert(`Username updated to ${nextName}.`);
 });
 
-// Suggestions (Users & Co-Admins)
 document.getElementById("btn-suggest")?.addEventListener("click", () => {
   const me = getCurrentUser();
   if (!me) return;
@@ -689,7 +675,6 @@ document.getElementById("form-suggest")?.addEventListener("submit", (e) => {
   alert("Suggestion sent to Admin!");
 });
 
-// Add / Edit / Delete Song
 document.getElementById("btn-add-song").onclick = () => {
   document.getElementById("song-form-title").textContent = "Add Song";
   document.getElementById("edit-song-id").value = "";
@@ -747,7 +732,6 @@ document.getElementById("song-form").onsubmit = (e) => {
   renderAll();
 };
 
-// ===== Auth UI & Flows =====
 document.getElementById("btn-auth").onclick = () => {
   if (state.sessionUser) {
     state.sessionUser = null;
@@ -878,7 +862,6 @@ document.getElementById("form-status").onsubmit = (e) => {
   box.textContent = `${req.ticket} • ${req.type.toUpperCase()} • Status: ${req.status}${expiredNote}`;
 };
 
-// ===== Admin Console =====
 document.getElementById("btn-admin-panel").onclick = () => {
   renderAdminConsole();
   openModal("modal-admin");
@@ -909,7 +892,6 @@ document.getElementById("btn-clear-announcement").onclick = () => {
   renderAll();
 };
 
-// ===== Main Admin Direct Create User =====
 const createUserForm = document.getElementById("form-create-user");
 const newUserRoleSelect = document.getElementById("new-user-role");
 const newUserPermsBox = document.getElementById("new-user-perms");
