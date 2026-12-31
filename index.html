@@ -7,31 +7,7 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <script type="module">
-  // Import the functions you need from the SDKs you need
-  import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
-  import { getAnalytics } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-analytics.js";
-  // TODO: Add SDKs for Firebase products that you want to use
-  // https://firebase.google.com/docs/web/setup#available-libraries
-
-  // Your web app's Firebase configuration
-  // For Firebase JS SDK v7.20.0 and later, measurementId is optional
-  const firebaseConfig = {
-    apiKey: "AIzaSyAWdfu6n_icxouE7vDCo_HPSYLehrIddJ8",
-    authDomain: "lyricsnote-762dc.firebaseapp.com",
-    databaseURL: "https://lyricsnote-762dc-default-rtdb.firebaseio.com",
-    projectId: "lyricsnote-762dc",
-    storageBucket: "lyricsnote-762dc.firebasestorage.app",
-    messagingSenderId: "759283079506",
-    appId: "1:759283079506:web:b99b3aa94f7d25eb6d428b",
-    measurementId: "G-KDE7BFPY27"
-  };
-
-  // Initialize Firebase
-  const app = initializeApp(firebaseConfig);
-  const analytics = getAnalytics(app);
-</script>
-  <!-- Pinned Announcement Banner -->
+    <!-- Pinned Announcement Banner -->
   <div id="announcement-banner" class="announcement-banner hidden">
     <span id="announcement-text"></span>
     <button id="dismiss-announcement" class="icon-btn" aria-label="Dismiss">&times;</button>
@@ -385,6 +361,8 @@
   <!-- Hover Note Popover -->
   <div id="note-popover" class="note-popover hidden"></div>
 
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script> 
   <script src="script.js"></script>
 </body>
 </html>
