@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LyricNote — Annotated Lyrics</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Pinned Announcement Banner -->
+  <div id="announcement-banner" class="announcement-banner hidden">
+    <span id="announcement-text"></span>
+    <button id="dismiss-announcement" class="icon-btn" aria-label="Dismiss">&times;</button>
+  </div>
+
+  <!-- Top Frosted Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-name">LyricNote</span>
+    </div>
+
+    <div class="search-wrap">
+      <input type="search" id="search-input" placeholder="Search songs, artists, lyrics, or notes..." autocomplete="off" />
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btn-theme" class="btn-ghost" title="Toggle Dark/Light Theme">Theme</button>
+      <button id="btn-add-song" class="btn-primary hidden">+ Song</button>
+      <button id="btn-admin-panel" class="btn-ghost hidden">
+        Admin <span id="inbox-badge" class="badge hidden">0</span>
+      </button>
+      <button id="btn-suggest" class="btn-ghost hidden">Suggest</button>
+      <button id="btn-profile" class="btn-ghost hidden">Profile</button>
+      <button id="btn-backup" class="btn-ghost">Backup</button>
+      <button id="btn-auth" class="btn-ghost">Login</button>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="container">
+    <!-- Active Artist Filter Chip -->
+    <div id="artist-filter-bar" class="filter-bar hidden">
+      <span>Filtered by artist: <strong id="active-artist-name"></strong></span>
+      <button id="clear-artist-filter" class="btn-chip-clear">Clear &times;</button>
+    </div>
+
+    <!-- Recently Viewed Strip -->
+    <section id="recent-strip-section" class="recent-section hidden">
+      <div class="track-list-header"><span>Recently Viewed</span></div>
+      <div id="recent-strip" class="recent-strip"></div>
+    </section>
+
+    <!-- Stacked Glass Track List -->
+    <section id="library-section">
+      <div id="song-list-container"></div>
+    </section>
+  </main>
+
+  <!-- Song Detail / Annotation View Modal -->
+  <div id="modal-song-view" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="view-song-title"></h2>
+          <p id="view-song-artist" class="muted"></p>
+        </div>
+        <div class="modal-header-actions">
+          <button id="btn-select-lines" class="btn-ghost">Select Lines</button>
+          <button id="btn-pin-song" class="btn-ghost">Pin</button>
+          <button id="btn-share-card" class="btn-ghost">Share Card</button>
+          <button id="btn-edit-song" class="btn-ghost hidden">Edit</button>
+          <button id="btn-delete-song" class="btn-danger hidden">Delete</button>
+          <button class="icon-btn close-modal">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div id="selection-toolbar" class="selection-toolbar hidden">
+          <span id="selection-count">0 lines selected (max 4)</span>
+          <div class="form-actions">
+            <button id="btn-share-selected" class="btn-primary">Card from Selection</button>
+            <button id="btn-clear-selection" class="btn-ghost">Clear</button>
+          </div>
+        </div>
+        <p class="hint" id="lyrics-hint">Click any line to copy it. Hover or click highlighted lines to read annotations.</p>
+        <div id="view-song-lyrics" class="lyrics-view"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Song Modal -->
+  <div id="modal-song-form" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="song-form-title">Add Song</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <form id="song-form" class="modal-body form-stack">
+        <input type="hidden" id="edit-song-id" />
+        <label>
+          Song Name
+          <input type="text" id="input-song-title" required placeholder="e.g. Khairiyat" />
+        </label>
+        <label>
+          Singer Name
+          <input type="text" id="input-song-artist" required placeholder="e.g. Arijit Singh" />
+        </label>
+        <label>
+          Lyrics
+          <textarea id="input-song-lyrics" rows="7" required placeholder="Paste lyrics line by line..."></textarea>
+        </label>
+        <label>
+          Annotations (format: <code>Exact lyric line :: Your note</code>, one per line)
+          <textarea id="input-song-notes" rows="4" placeholder="Khairiyat pucho :: Talks about asking if someone is truly well"></textarea>
+        </label>
+        <div class="form-actions">
+          <button type="submit" class="btn-primary">Save Song</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Insta-Style Auth Modal -->
+  <div id="modal-auth" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2 id="auth-modal-title">Login</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <div class="tabs">
+        <button class="tab-btn active" data-auth-tab="login">Login</button>
+        <button class="tab-btn" data-auth-tab="signup">Request Account</button>
+        <button class="tab-btn" data-auth-tab="forgot">Forgot</button>
+        <button class="tab-btn" data-auth-tab="status">Status</button>
+      </div>
+      <div class="modal-body">
+        <div id="auth-message" class="auth-msg hidden"></div>
+
+        <form id="form-login" class="form-stack">
+          <label>Username <input type="text" id="login-username" required autocomplete="username" /></label>
+          <label>Password <input type="password" id="login-password" required autocomplete="current-password" /></label>
+          <button type="submit" class="btn-primary">Sign In</button>
+        </form>
+
+        <form id="form-signup" class="form-stack hidden">
+          <label>Desired Username <input type="text" id="signup-username" required /></label>
+          <label>Initial Password <input type="password" id="signup-password" required minlength="4" /></label>
+          <button type="submit" class="btn-primary">Submit Request</button>
+        </form>
+
+        <form id="form-forgot" class="form-stack hidden">
+          <p class="muted small">Sends a reset request to the Admin Inbox (5-minute cooldown, 24h expiry).</p>
+          <label>Username <input type="text" id="forgot-username" required /></label>
+          <button type="submit" class="btn-primary">Send Reset Request</button>
+        </form>
+
+        <form id="form-status" class="form-stack hidden">
+          <label>Ticket Code <input type="text" id="status-ticket" placeholder="e.g. TKT-1042" required /></label>
+          <button type="submit" class="btn-primary">Check Status</button>
+          <div id="status-result" class="status-box hidden"></div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Force Password Change Modal -->
+  <div id="modal-force-pw" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Change Password Required</h2>
+      </div>
+      <form id="form-force-pw" class="modal-body form-stack">
+        <p class="muted small">You are using a default or temporary password. Set a new password to continue.</p>
+        <label>New Password <input type="password" id="new-pw-input" required minlength="4" /></label>
+        <label>Confirm Password <input type="password" id="confirm-pw-input" required minlength="4" /></label>
+        <div id="force-pw-msg" class="auth-msg hidden"></div>
+        <button type="submit" class="btn-primary">Update Password</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Profile / Change Username Modal -->
+  <div id="modal-profile" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Account Profile</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <form id="form-profile-username" class="modal-body form-stack">
+        <p class="muted small">Current user: <strong id="profile-current-username"></strong></p>
+        <label>
+          New Username
+          <input type="text" id="input-new-username" required minlength="2" maxlength="24" placeholder="e.g. arjun_dev" />
+        </label>
+        <div id="profile-msg" class="auth-msg hidden"></div>
+        <button type="submit" class="btn-primary">Save Username</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Suggestion Modal (Users & Co-Admins) -->
+  <div id="modal-suggest" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Send Suggestion</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <form id="form-suggest" class="modal-body form-stack">
+        <label>
+          Type
+          <select id="suggest-type">
+            <option value="Song Request">Song Request</option>
+            <option value="Lyric Correction">Lyric Correction</option>
+            <option value="Feature Idea">Feature Idea</option>
+            <option value="Bug">Bug</option>
+          </select>
+        </label>
+        <label>
+          Message
+          <textarea id="suggest-message" rows="4" required placeholder="Write your suggestion..."></textarea>
+        </label>
+        <button type="submit" class="btn-primary">Submit Suggestion</button>
+        <div id="my-suggestions-list" class="form-stack"></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Admin Panel Modal -->
+  <div id="modal-admin" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2>Admin Console</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <div class="tabs">
+        <button class="tab-btn active" data-admin-tab="inbox">Inbox / Requests</button>
+        <button class="tab-btn" data-admin-tab="suggestions">Suggestions <span id="sug-badge" class="badge hidden">0</span></button>
+        <button class="tab-btn" data-admin-tab="admins">Admins &amp; Roles</button>
+        <button class="tab-btn" data-admin-tab="log">Activity Log</button>
+        <button class="tab-btn" data-admin-tab="notice">Announcement</button>
+      </div>
+      <div class="modal-body">
+        <div id="admin-tab-inbox"></div>
+        <div id="admin-tab-suggestions" class="hidden"></div>
+
+        <div id="admin-tab-admins" class="hidden">
+          <form id="form-create-user" class="admin-card form-stack" style="margin-bottom:14px;">
+            <div class="admin-card-row">
+              <strong>Create New Account</strong>
+              <span id="admin-cap-label" class="muted small"></span>
+            </div>
+            <label>
+              Username
+              <input type="text" id="new-user-username" required minlength="2" placeholder="e.g. rohan" />
+            </label>
+            <label>
+              Initial Password
+              <input type="password" id="new-user-password" required minlength="4" placeholder="Min 4 characters" />
+            </label>
+            <label>
+              Role
+              <select id="new-user-role">
+                <option value="user">Normal User</option>
+                <option value="admin">Co-Admin</option>
+              </select>
+            </label>
+            <div id="new-user-perms" class="perm-toggles hidden">
+              <label><input type="checkbox" id="new-perm-songs" checked /> Songs/Notes</label>
+              <label><input type="checkbox" id="new-perm-approvals" /> User Approvals</label>
+            </div>
+            <label class="perm-toggles" style="margin-top:0;">
+              <input type="checkbox" id="new-user-force-pw" checked /> Force password change on first login (24h expiry)
+            </label>
+            <div id="create-user-msg" class="auth-msg hidden"></div>
+            <button type="submit" class="btn-primary">Create Account</button>
+          </form>
+
+          <div id="admins-list"></div>
+        </div>
+
+        <div id="admin-tab-log" class="hidden"></div>
+
+        <div id="admin-tab-notice" class="hidden">
+          <form id="form-announcement" class="form-stack">
+            <label>
+              Pinned Announcement Banner
+              <input type="text" id="input-announcement" placeholder="e.g. New annotations added for classic tracks!" />
+            </label>
+            <div class="form-actions">
+              <button type="submit" class="btn-primary">Save Banner</button>
+              <button type="button" id="btn-clear-announcement" class="btn-ghost">Clear</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Backup / Export / Import + Background Customizer Modal -->
+  <div id="modal-backup" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Appearance &amp; Backup</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <div class="modal-body form-stack">
+        <div>
+          <span class="label-title">Background Style</span>
+          <div class="swatch-row">
+            <button class="swatch" data-bg="default" style="background:#0b1020;" title="Midnight"></button>
+            <button class="swatch" data-bg="aurora" style="background:linear-gradient(135deg,#0f2027,#203a43,#2c5364);" title="Aurora"></button>
+            <button class="swatch" data-bg="plum" style="background:linear-gradient(135deg,#1a1025,#301934);" title="Deep Plum"></button>
+            <button class="swatch" data-bg="slate" style="background:linear-gradient(135deg,#111827,#1f2937);" title="Slate"></button>
+          </div>
+        </div>
+        <div>
+          <span class="label-title">Accent Color</span>
+          <div class="swatch-row">
+            <button class="swatch" data-accent="#60a5fa" style="background:#60a5fa;"></button>
+            <button class="swatch" data-accent="#a78bfa" style="background:#a78bfa;"></button>
+            <button class="swatch" data-accent="#34d399" style="background:#34d399;"></button>
+            <button class="swatch" data-accent="#fb7185" style="background:#fb7185;"></button>
+          </div>
+        </div>
+        <hr class="divider-hr" />
+        <div class="form-actions">
+          <button id="btn-export-json" class="btn-primary">Export Backup (JSON)</button>
+          <label class="btn-ghost file-label">
+            Import Backup
+            <input type="file" id="input-import-json" accept="application/json" hidden />
+          </label>
+        </div>
+        <div class="sync-warning-note">
+          Note: Data and accounts are stored locally in this browser (LocalStorage).
+          Use <strong>Export Backup</strong> to move songs or settings to another device—passwords and login states do not auto-sync across devices.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Annotated Screenshot / Share Card Modal -->
+  <div id="modal-share" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Annotated Share Card</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <div class="modal-body form-stack">
+        <div class="card-theme-row">
+          <button type="button" class="theme-chip active" data-card-theme="midnight">Midnight</button>
+          <button type="button" class="theme-chip" data-card-theme="sunset">Sunset</button>
+          <button type="button" class="theme-chip" data-card-theme="emerald">Emerald</button>
+          <button type="button" class="theme-chip" data-card-theme="vinyl">Vinyl</button>
+        </div>
+        <div id="share-card-preview" class="share-card theme-midnight"></div>
+        <button id="btn-download-share-png" class="btn-primary">Download PNG</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hover Note Popover -->
+  <div id="note-popover" class="note-popover hidden"></div>
+
+  <script src="script.js"></script>
+</body>
+</html>

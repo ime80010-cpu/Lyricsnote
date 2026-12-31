@@ -1,0 +1,1181 @@
+const STORAGE_KEY = "lyricnote_state_v4";
+
+const AUTH_RULES = {
+  MAX_ADMINS: 3, // 1 Main Admin + max 2 Co-Admins
+  RESET_COOLDOWN_MS: 5 * 60 * 1000, // 5 min cooldown
+  TEMP_PASSWORD_TTL_MS: 24 * 60 * 60 * 1000 // 24h expiry
+};
+
+const SHARE_CARD_THEMES = {
+  midnight: { bgTop: "#1e293b", bgBottom: "#0f172a", accent: "#60a5fa", sub: "#94a3b8", text: "#f8fafc" },
+  sunset: { bgTop: "#9d174d", bgBottom: "#1e1b4b", accent: "#fb7185", sub: "#fbcfe8", text: "#fff1f2" },
+  emerald: { bgTop: "#065f46", bgBottom: "#0f172a", accent: "#34d399", sub: "#a7f3d0", text: "#ecfdf5" },
+  vinyl: { bgTop: "#27272a", bgBottom: "#09090b", accent: "#f59e0b", sub: "#a1a1aa", text: "#fafafa" }
+};
+
+// Simple SHA-256 with fallback for non-HTTPS local files
+async function hashPassword(str) {
+  if (window.crypto?.subtle) {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
+    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+  }
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return "fb_" + (h >>> 0).toString(16);
+}
+
+function defaultPermissions(role) {
+  if (role === "main-admin") return { manageSongs: true, manageApprovals: true, manageAdmins: true };
+  if (role === "admin") return { manageSongs: true, manageApprovals: false, manageAdmins: false };
+  return { manageSongs: false, manageApprovals: false, manageAdmins: false };
+}
+
+function hasPermission(user, perm) {
+  if (!user) return false;
+  if (user.role === "main-admin") return true;
+  return Boolean(user.permissions?.[perm]);
+}
+
+function canAddCoAdmin(users) {
+  return users.filter(u => (u.role === "main-admin" || u.role === "admin") && !u.banned).length < AUTH_RULES.MAX_ADMINS;
+}
+
+function isExpired(ts, ttl = AUTH_RULES.TEMP_PASSWORD_TTL_MS) {
+  return !ts || (Date.now() - ts) > ttl;
+}
+
+function canSubmitAuthRequest(requests, username, type) {
+  const now = Date.now();
+  const norm = username.trim().toLowerCase();
+
+  const active = requests.find(r =>
+    r.username.toLowerCase() === norm &&
+    r.type === type &&
+    r.status === "Pending" &&
+    !isExpired(r.createdAt)
+  );
+  if (active) return { ok: false, msg: "A request is already pending for this username." };
+
+  const last = [...requests]
+    .filter(r => r.username.toLowerCase() === norm && r.type === type)
+    .sort((a, b) => b.createdAt - a.createdAt)[0];
+
+  if (last && (now - last.createdAt) < AUTH_RULES.RESET_COOLDOWN_MS) {
+    const mins = Math.ceil((AUTH_RULES.RESET_COOLDOWN_MS - (now - last.createdAt)) / 60000);
+    return { ok: false, msg: `Please wait ${mins} min before sending another request.` };
+  }
+  return { ok: true };
+}
+
+function escapeHtml(s = "") {
+  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function makeTicket() {
+  return "TKT-" + Math.floor(1000 + Math.random() * 9000);
+}
+
+function clearLoginInputs() {
+  const loginForm = document.getElementById("form-login");
+  loginForm?.reset();
+  const u = document.getElementById("login-username");
+  const p = document.getElementById("login-password");
+  if (u) u.value = "";
+  if (p) p.value = "";
+}
+
+let state = {
+  songs: [
+    {
+      id: "s1",
+      title: "Khairiyat",
+      artist: "Arijit Singh",
+      lyrics: "Khairiyat pucho, kabhi to kaifiyat pucho\nTumhare bin deewane ka kya haal hai\nDil mera dekho, na meri haisiyat pucho\nTere bin ek din jaise sau saal hai",
+      notes: {
+        "Khairiyat pucho, kabhi to kaifiyat pucho": "Opening plea—asking not just how they are, but how they truly feel."
+      }
+    },
+    {
+      id: "s2",
+      title: "Tum Se Hi",
+      artist: "Mohit Chauhan",
+      lyrics: "Na hai ye pana, na khona hi hai\nTera na hona jane kyun hona hi hai\nTum se hi din hota hai\nSurmai shaam aati hai",
+      notes: {
+        "Tum se hi din hota hai": "Expresses how someone becomes the anchor of your entire day."
+      }
+    }
+  ],
+  users: [],
+  requests: [],
+  suggestions: [],
+  favorites: [],
+  logs: [],
+  recentIds: [],
+  announcement: "",
+  theme: "dark",
+  bgPreset: "default",
+  accent: "#60a5fa",
+  sessionUser: null
+};
+
+let activeArtistFilter = null;
+let currentSongId = null;
+let dragSourceId = null;
+let lineSelectMode = false;
+let selectedLineIndices = [];
+let activeShareTheme = "midnight";
+
+async function initState() {
+  const saved = localStorage.getItem(STORAGE_KEY);
+  if (saved) {
+    try { state = { ...state, ...JSON.parse(saved) }; } catch {}
+  }
+  state.suggestions ??= [];
+  state.favorites ??= [];
+
+  if (!state.users.length) {
+    const pw = await hashPassword("admin123");
+    state.users.push({
+      username: "admin",
+      passwordHash: pw,
+      role: "main-admin",
+      banned: false,
+      permissions: defaultPermissions("main-admin"),
+      mustChangePassword: true,
+      tempCreatedAt: Date.now()
+    });
+    saveState();
+  }
+  applyAppearance();
+  renderAll();
+}
+
+function saveState() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+
+function addLog(action) {
+  const who = state.sessionUser ? state.sessionUser.username : "system";
+  state.logs.unshift({ time: new Date().toLocaleString(), who, action });
+  state.logs = state.logs.slice(0, 80);
+}
+
+function applyAppearance() {
+  document.body.classList.toggle("light-theme", state.theme === "light");
+  document.documentElement.style.setProperty("--accent", state.accent);
+
+  const bgs = {
+    default: "",
+    aurora: "linear-gradient(135deg,#0f2027,#203a43,#2c5364)",
+    plum: "linear-gradient(135deg,#1a1025,#301934)",
+    slate: "linear-gradient(135deg,#111827,#1f2937)"
+  };
+  document.body.style.background = bgs[state.bgPreset] || "";
+}
+
+function getCurrentUser() {
+  if (!state.sessionUser) return null;
+  const u = state.users.find(x => x.username === state.sessionUser.username) || null;
+  if (u?.banned) return null;
+  return u;
+}
+
+function renderAll() {
+  const user = getCurrentUser();
+  const canSongs = hasPermission(user, "manageSongs");
+  const canAdminConsole = user && (user.role === "main-admin" || hasPermission(user, "manageApprovals") || hasPermission(user, "manageAdmins"));
+
+  document.getElementById("btn-auth").textContent = user ? `Logout (${user.username})` : "Login";
+  document.getElementById("btn-add-song").classList.toggle("hidden", !canSongs);
+  document.getElementById("btn-admin-panel").classList.toggle("hidden", !canAdminConsole);
+  document.getElementById("btn-suggest")?.classList.toggle("hidden", !user);
+  document.getElementById("btn-profile")?.classList.toggle("hidden", !user);
+
+  const pendingCount = state.requests.filter(r => r.status === "Pending" && !isExpired(r.createdAt)).length;
+  const unreadSuggestions = state.suggestions.filter(s => s.status === "Pending").length;
+  const totalBadge = pendingCount + unreadSuggestions;
+  const badge = document.getElementById("inbox-badge");
+  badge.textContent = totalBadge;
+  badge.classList.toggle("hidden", totalBadge === 0);
+
+  const sugBadge = document.getElementById("sug-badge");
+  if (sugBadge) {
+    sugBadge.textContent = unreadSuggestions;
+    sugBadge.classList.toggle("hidden", unreadSuggestions === 0);
+  }
+
+  const banner = document.getElementById("announcement-banner");
+  if (state.announcement) {
+    document.getElementById("announcement-text").textContent = state.announcement;
+    banner.classList.remove("hidden");
+  } else {
+    banner.classList.add("hidden");
+  }
+
+  const filterBar = document.getElementById("artist-filter-bar");
+  if (activeArtistFilter) {
+    document.getElementById("active-artist-name").textContent = activeArtistFilter;
+    filterBar.classList.remove("hidden");
+  } else {
+    filterBar.classList.add("hidden");
+  }
+
+  renderRecentStrip();
+  renderSongList();
+}
+
+function renderRecentStrip() {
+  const sec = document.getElementById("recent-strip-section");
+  const strip = document.getElementById("recent-strip");
+  const items = state.recentIds.map(id => state.songs.find(s => s.id === id)).filter(Boolean).slice(0, 4);
+  if (!items.length) { sec.classList.add("hidden"); return; }
+  sec.classList.remove("hidden");
+  strip.innerHTML = items.map(s => `<button class="recent-pill" data-open="${s.id}">${escapeHtml(s.title)}</button>`).join("");
+  strip.querySelectorAll("[data-open]").forEach(btn => btn.onclick = () => openSong(btn.dataset.open));
+}
+
+function findSnippet(song, q) {
+  if (!q) return "";
+  const lines = song.lyrics.split("\n");
+  const matchedLine = lines.find(l => l.toLowerCase().includes(q));
+  if (matchedLine) return `“${matchedLine}”`;
+  const noteHit = Object.entries(song.notes || {}).find(([, n]) => n.toLowerCase().includes(q));
+  return noteHit ? `Note: ${noteHit[1]}` : "";
+}
+
+function renderSongList() {
+  const container = document.getElementById("song-list-container");
+  const q = document.getElementById("search-input").value.trim().toLowerCase();
+
+  let list = state.songs.filter(song => {
+    if (activeArtistFilter && song.artist !== activeArtistFilter) return false;
+    if (!q) return true;
+    const noteText = Object.values(song.notes || {}).join(" ").toLowerCase();
+    return song.title.toLowerCase().includes(q) ||
+           song.artist.toLowerCase().includes(q) ||
+           song.lyrics.toLowerCase().includes(q) ||
+           noteText.includes(q);
+  });
+
+  list = [...list].sort((a, b) => (state.favorites.includes(b.id) ? 1 : 0) - (state.favorites.includes(a.id) ? 1 : 0));
+  const countText = `${list.length} ${list.length === 1 ? "track" : "tracks"}`;
+
+  if (!list.length) {
+    container.innerHTML = `
+      <div class="track-list-header"><span>Library</span><span>${countText}</span></div>
+      <div class="song-list-frame">
+        <div class="song-row" style="cursor:default; justify-content:center; color:var(--muted);">No tracks found</div>
+      </div>`;
+    return;
+  }
+
+  container.innerHTML = `
+    <div class="track-list-header">
+      <span>Library</span>
+      <span>${countText}</span>
+    </div>
+    <div class="song-list-frame" role="list">
+      ${list.map(song => {
+        const snippet = findSnippet(song, q);
+        return `
+        <div class="song-row" role="listitem" data-id="${song.id}" draggable="true" tabindex="0">
+          <div class="song-meta-stack">
+            <span class="song-title">${escapeHtml(song.title)}</span>
+            <span class="song-artist" data-artist="${escapeHtml(song.artist)}" title="Filter by ${escapeHtml(song.artist)}">${escapeHtml(song.artist)}</span>
+            ${snippet ? `<span class="search-snippet">${escapeHtml(snippet)}</span>` : ""}
+          </div>
+        </div>`;
+      }).join("")}
+    </div>`;
+
+  const canReorder = hasPermission(getCurrentUser(), "manageSongs") && !q && !activeArtistFilter;
+
+  container.querySelectorAll(".song-row[data-id]").forEach(row => {
+    row.addEventListener("click", (e) => {
+      const artistEl = e.target.closest(".song-artist");
+      if (artistEl) {
+        e.stopPropagation();
+        activeArtistFilter = artistEl.dataset.artist;
+        renderAll();
+        return;
+      }
+      openSong(row.dataset.id);
+    });
+
+    row.draggable = canReorder;
+    row.addEventListener("dragstart", () => { dragSourceId = row.dataset.id; row.classList.add("dragging"); });
+    row.addEventListener("dragend", () => row.classList.remove("dragging"));
+    row.addEventListener("dragover", (e) => { if (canReorder) e.preventDefault(); });
+    row.addEventListener("drop", () => {
+      if (!canReorder || !dragSourceId || dragSourceId === row.dataset.id) return;
+      const from = state.songs.findIndex(s => s.id === dragSourceId);
+      const to = state.songs.findIndex(s => s.id === row.dataset.id);
+      const [moved] = state.songs.splice(from, 1);
+      state.songs.splice(to, 0, moved);
+      addLog(`Reordered "${moved.title}"`);
+      saveState();
+      renderSongList();
+    });
+  });
+}
+
+function updateSelectionToolbar() {
+  const toolbar = document.getElementById("selection-toolbar");
+  const countEl = document.getElementById("selection-count");
+  const btnMode = document.getElementById("btn-select-lines");
+  const hintEl = document.getElementById("lyrics-hint");
+
+  btnMode?.classList.toggle("active", lineSelectMode);
+  toolbar?.classList.toggle("hidden", !lineSelectMode);
+  if (countEl) countEl.textContent = `${selectedLineIndices.length} lines selected (max 4)`;
+  if (hintEl) {
+    hintEl.textContent = lineSelectMode
+      ? "Selection mode active: click up to 4 lyric lines, then press Card from Selection."
+      : "Click any line to copy it. Hover or click highlighted lines to read annotations.";
+  }
+}
+
+function renderSongLyrics(song) {
+  const lyricsEl = document.getElementById("view-song-lyrics");
+  const popover = document.getElementById("note-popover");
+  const lines = song.lyrics.split("\n");
+
+  lyricsEl.innerHTML = lines.map((line, idx) => {
+    const note = song.notes?.[line.trim()];
+    const selected = selectedLineIndices.includes(idx) ? "selected-line" : "";
+    if (note) {
+      return `<div class="lyric-line annotated ${selected}" data-idx="${idx}" data-line="${escapeHtml(line)}" data-note="${escapeHtml(note)}">${escapeHtml(line)}</div>`;
+    }
+    return `<div class="lyric-line ${selected}" data-idx="${idx}" data-line="${escapeHtml(line)}">${escapeHtml(line) || "&nbsp;"}</div>`;
+  }).join("");
+
+  lyricsEl.querySelectorAll(".lyric-line").forEach(el => {
+    const idx = Number(el.dataset.idx);
+    const rawLine = (el.dataset.line || "").trim();
+
+    el.addEventListener("mouseenter", (e) => {
+      if (lineSelectMode || !el.dataset.note) return;
+      popover.textContent = el.dataset.note;
+      popover.style.left = Math.min(window.innerWidth - 300, e.clientX + 12) + "px";
+      popover.style.top = (e.clientY + 12) + "px";
+      popover.classList.remove("hidden");
+    });
+    el.addEventListener("mouseleave", () => popover.classList.add("hidden"));
+
+    el.addEventListener("click", async (e) => {
+      if (lineSelectMode) {
+        if (!rawLine) return;
+        if (selectedLineIndices.includes(idx)) {
+          selectedLineIndices = selectedLineIndices.filter(i => i !== idx);
+        } else {
+          if (selectedLineIndices.length >= 4) {
+            alert("You can select up to 4 lines for a share card.");
+            return;
+          }
+          selectedLineIndices.push(idx);
+          selectedLineIndices.sort((a, b) => a - b);
+        }
+        updateSelectionToolbar();
+        renderSongLyrics(song);
+        return;
+      }
+
+      if (rawLine) await navigator.clipboard?.writeText(rawLine).catch(() => {});
+      const label = el.dataset.note ? `${el.dataset.note} • Copied line` : "Copied line";
+      popover.textContent = label;
+      popover.style.left = Math.min(window.innerWidth - 300, e.clientX) + "px";
+      popover.style.top = (e.clientY + 14) + "px";
+      popover.classList.remove("hidden");
+      clearTimeout(openSong._t);
+      openSong._t = setTimeout(() => popover.classList.add("hidden"), 1500);
+    });
+  });
+}
+
+function openSong(id) {
+  const song = state.songs.find(s => s.id === id);
+  if (!song) return;
+  currentSongId = id;
+  lineSelectMode = false;
+  selectedLineIndices = [];
+  updateSelectionToolbar();
+
+  state.recentIds = [id, ...state.recentIds.filter(x => x !== id)].slice(0, 6);
+  saveState();
+  renderRecentStrip();
+
+  document.getElementById("view-song-title").textContent = song.title;
+  document.getElementById("view-song-artist").textContent = song.artist;
+
+  const pinBtn = document.getElementById("btn-pin-song");
+  if (pinBtn) pinBtn.textContent = state.favorites.includes(id) ? "Pinned" : "Pin";
+
+  const canEdit = hasPermission(getCurrentUser(), "manageSongs");
+  document.getElementById("btn-edit-song").classList.toggle("hidden", !canEdit);
+  document.getElementById("btn-delete-song").classList.toggle("hidden", !canEdit);
+
+  renderSongLyrics(song);
+  openModal("modal-song-view");
+}
+
+function openModal(id) { document.getElementById(id).classList.remove("hidden"); }
+function closeAllModals() {
+  document.querySelectorAll(".modal").forEach(m => m.classList.add("hidden"));
+  document.getElementById("note-popover").classList.add("hidden");
+}
+
+// ===== Event Bindings =====
+document.querySelectorAll(".close-modal").forEach(btn => btn.onclick = closeAllModals);
+document.getElementById("search-input").addEventListener("input", renderSongList);
+document.getElementById("clear-artist-filter").onclick = () => { activeArtistFilter = null; renderAll(); };
+document.getElementById("dismiss-announcement").onclick = () => document.getElementById("announcement-banner").classList.add("hidden");
+
+document.getElementById("btn-theme").onclick = () => {
+  state.theme = state.theme === "dark" ? "light" : "dark";
+  applyAppearance();
+  saveState();
+};
+
+document.getElementById("btn-backup").onclick = () => openModal("modal-backup");
+document.querySelectorAll("[data-bg]").forEach(btn => btn.onclick = () => {
+  state.bgPreset = btn.dataset.bg;
+  applyAppearance();
+  saveState();
+});
+document.querySelectorAll("[data-accent]").forEach(btn => btn.onclick = () => {
+  state.accent = btn.dataset.accent;
+  applyAppearance();
+  saveState();
+});
+
+// Export / Import
+document.getElementById("btn-export-json").onclick = () => {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "lyricnote-backup.json";
+  a.click();
+};
+document.getElementById("input-import-json").onchange = (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(reader.result);
+      state = { ...state, ...parsed };
+      state.suggestions ??= [];
+      state.favorites ??= [];
+      saveState();
+      applyAppearance();
+      renderAll();
+      alert("Backup imported!");
+    } catch {
+      alert("Invalid backup file.");
+    }
+  };
+  reader.readAsText(file);
+};
+
+// Pin / Favorite Toggle
+document.getElementById("btn-pin-song")?.addEventListener("click", () => {
+  if (!currentSongId) return;
+  if (state.favorites.includes(currentSongId)) {
+    state.favorites = state.favorites.filter(x => x !== currentSongId);
+  } else {
+    state.favorites.unshift(currentSongId);
+  }
+  saveState();
+  openSong(currentSongId);
+  renderSongList();
+});
+
+// Multi-Line Selection Controls
+document.getElementById("btn-select-lines")?.addEventListener("click", () => {
+  const song = state.songs.find(s => s.id === currentSongId);
+  if (!song) return;
+  lineSelectMode = !lineSelectMode;
+  if (!lineSelectMode) selectedLineIndices = [];
+  updateSelectionToolbar();
+  renderSongLyrics(song);
+});
+
+document.getElementById("btn-clear-selection")?.addEventListener("click", () => {
+  const song = state.songs.find(s => s.id === currentSongId);
+  selectedLineIndices = [];
+  updateSelectionToolbar();
+  if (song) renderSongLyrics(song);
+});
+
+// Share Card Builder (Themes + Multi-Line Select + PNG)
+function buildSharePayload(song) {
+  const lines = song.lyrics.split("\n");
+  if (selectedLineIndices.length) {
+    const picked = selectedLineIndices.map(i => (lines[i] || "").trim()).filter(Boolean);
+    const quote = picked.join("\n") || song.title;
+    const notes = picked.map(l => song.notes?.[l]).filter(Boolean);
+    return { quote, noteText: notes[0] || "" };
+  }
+  const firstNote = Object.entries(song.notes || {})[0];
+  if (firstNote) return { quote: firstNote[0], noteText: firstNote[1] };
+  return { quote: lines[0] || song.title, noteText: "" };
+}
+
+function renderShareCardPreview(song, payload) {
+  const preview = document.getElementById("share-card-preview");
+  preview.className = `share-card theme-${activeShareTheme}`;
+  preview.innerHTML = `
+    <h3>${escapeHtml(song.title)}</h3>
+    <div class="share-artist">${escapeHtml(song.artist)}</div>
+    <blockquote>${escapeHtml(payload.quote)}</blockquote>
+    ${payload.noteText ? `<div class="share-note">${escapeHtml(payload.noteText)}</div>` : ""}
+    <div class="share-footer">LyricNote • ${escapeHtml(activeShareTheme.toUpperCase())}</div>`;
+
+  document.querySelectorAll("[data-card-theme]").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.cardTheme === activeShareTheme);
+  });
+}
+
+function openShareModalForCurrentSong() {
+  const song = state.songs.find(s => s.id === currentSongId);
+  if (!song) return;
+  const payload = buildSharePayload(song);
+  renderShareCardPreview(song, payload);
+
+  document.querySelectorAll("[data-card-theme]").forEach(btn => {
+    btn.onclick = () => {
+      activeShareTheme = btn.dataset.cardTheme;
+      renderShareCardPreview(song, payload);
+    };
+  });
+
+  const dlBtn = document.getElementById("btn-download-share-png");
+  if (dlBtn) {
+    dlBtn.onclick = () => {
+      const theme = SHARE_CARD_THEMES[activeShareTheme] || SHARE_CARD_THEMES.midnight;
+      const canvas = document.createElement("canvas");
+      canvas.width = 960;
+      canvas.height = 960;
+      const ctx = canvas.getContext("2d");
+
+      const grad = ctx.createLinearGradient(0, 0, 960, 960);
+      grad.addColorStop(0, theme.bgTop);
+      grad.addColorStop(1, theme.bgBottom);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 960, 960);
+
+      ctx.fillStyle = theme.accent;
+      ctx.fillRect(72, 140, 8, 680);
+
+      ctx.fillStyle = theme.text;
+      ctx.font = "700 46px sans-serif";
+      ctx.fillText(song.title, 116, 205);
+
+      ctx.fillStyle = theme.sub;
+      ctx.font = "400 28px sans-serif";
+      ctx.fillText(song.artist, 116, 255);
+
+      ctx.fillStyle = theme.text;
+      ctx.font = "600 32px sans-serif";
+      const quoteLines = payload.quote.split("\n").slice(0, 4);
+      quoteLines.forEach((ql, idx) => {
+        ctx.fillText(ql.slice(0, 46), 116, 370 + idx * 54);
+      });
+
+      if (payload.noteText) {
+        ctx.fillStyle = theme.sub;
+        ctx.font = "400 25px sans-serif";
+        ctx.fillText(payload.noteText.slice(0, 72), 116, 630);
+      }
+
+      ctx.fillStyle = theme.sub;
+      ctx.font = "600 20px sans-serif";
+      ctx.fillText(`LYRICNOTE • ${activeShareTheme.toUpperCase()}`, 116, 800);
+
+      const a = document.createElement("a");
+      a.download = `${song.title.toLowerCase().replace(/\s+/g, "-")}-${activeShareTheme}-card.png`;
+      a.href = canvas.toDataURL("image/png");
+      a.click();
+    };
+  }
+  openModal("modal-share");
+}
+
+document.getElementById("btn-share-card").onclick = openShareModalForCurrentSong;
+document.getElementById("btn-share-selected")?.addEventListener("click", openShareModalForCurrentSong);
+
+// Profile / Username Change
+document.getElementById("btn-profile")?.addEventListener("click", () => {
+  const me = getCurrentUser();
+  if (!me) return;
+  document.getElementById("profile-current-username").textContent = me.username;
+  document.getElementById("input-new-username").value = me.username;
+  const msg = document.getElementById("profile-msg");
+  msg.classList.add("hidden");
+  msg.textContent = "";
+  openModal("modal-profile");
+});
+
+document.getElementById("form-profile-username")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const me = getCurrentUser();
+  if (!me) return;
+
+  const nextName = document.getElementById("input-new-username").value.trim();
+  const msg = document.getElementById("profile-msg");
+  const showProfileMsg = (txt) => {
+    msg.textContent = txt;
+    msg.classList.remove("hidden");
+  };
+
+  if (!/^[a-zA-Z0-9._-]{2,24}$/.test(nextName)) {
+    return showProfileMsg("Use 2-24 letters, numbers, dots, underscores, or hyphens.");
+  }
+  if (nextName === me.username) {
+    return showProfileMsg("Enter a different username.");
+  }
+  if (state.users.some(u => u.username.toLowerCase() === nextName.toLowerCase())) {
+    return showProfileMsg("That username is already taken.");
+  }
+
+  const oldName = me.username;
+  me.username = nextName;
+  state.sessionUser = { username: nextName };
+  state.suggestions.forEach(s => { if (s.username === oldName) s.username = nextName; });
+  state.requests.forEach(r => { if (r.username === oldName) r.username = nextName; });
+  state.logs.forEach(l => { if (l.who === oldName) l.who = nextName; });
+
+  addLog(`Renamed "${oldName}" -> "${nextName}"`);
+  saveState();
+  renderAll();
+  closeAllModals();
+  alert(`Username updated to ${nextName}.`);
+});
+
+// Suggestions (Users & Co-Admins)
+document.getElementById("btn-suggest")?.addEventListener("click", () => {
+  const me = getCurrentUser();
+  if (!me) return;
+  const mine = state.suggestions.filter(s => s.username === me.username);
+  const listEl = document.getElementById("my-suggestions-list");
+  if (listEl) {
+    listEl.innerHTML = mine.map(s =>
+      `<div class="admin-card small"><strong>${escapeHtml(s.type)}</strong> (${escapeHtml(s.status)}): ${escapeHtml(s.message)}</div>`
+    ).join("");
+  }
+  openModal("modal-suggest");
+});
+
+document.getElementById("form-suggest")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const me = getCurrentUser();
+  if (!me) return;
+  state.suggestions.unshift({
+    id: "sug_" + Date.now(),
+    username: me.username,
+    type: document.getElementById("suggest-type").value,
+    message: document.getElementById("suggest-message").value.trim(),
+    status: "Pending",
+    createdAt: Date.now()
+  });
+  addLog(`Submitted ${document.getElementById("suggest-type").value} suggestion`);
+  saveState();
+  renderAll();
+  e.target.reset();
+  closeAllModals();
+  alert("Suggestion sent to Admin!");
+});
+
+// Add / Edit / Delete Song
+document.getElementById("btn-add-song").onclick = () => {
+  document.getElementById("song-form-title").textContent = "Add Song";
+  document.getElementById("edit-song-id").value = "";
+  document.getElementById("song-form").reset();
+  openModal("modal-song-form");
+};
+
+document.getElementById("btn-edit-song").onclick = () => {
+  const song = state.songs.find(s => s.id === currentSongId);
+  if (!song) return;
+  document.getElementById("song-form-title").textContent = "Edit Song";
+  document.getElementById("edit-song-id").value = song.id;
+  document.getElementById("input-song-title").value = song.title;
+  document.getElementById("input-song-artist").value = song.artist;
+  document.getElementById("input-song-lyrics").value = song.lyrics;
+  document.getElementById("input-song-notes").value = Object.entries(song.notes || {}).map(([k, v]) => `${k} :: ${v}`).join("\n");
+  closeAllModals();
+  openModal("modal-song-form");
+};
+
+document.getElementById("btn-delete-song").onclick = () => {
+  const song = state.songs.find(s => s.id === currentSongId);
+  if (!song || !confirm(`Delete "${song.title}"?`)) return;
+  state.songs = state.songs.filter(s => s.id !== currentSongId);
+  state.favorites = state.favorites.filter(id => id !== currentSongId);
+  addLog(`Deleted song "${song.title}"`);
+  saveState();
+  closeAllModals();
+  renderAll();
+};
+
+document.getElementById("song-form").onsubmit = (e) => {
+  e.preventDefault();
+  const id = document.getElementById("edit-song-id").value;
+  const title = document.getElementById("input-song-title").value.trim();
+  const artist = document.getElementById("input-song-artist").value.trim();
+  const lyrics = document.getElementById("input-song-lyrics").value.trim();
+  const notesRaw = document.getElementById("input-song-notes").value.trim();
+
+  const notes = {};
+  notesRaw.split("\n").forEach(line => {
+    const [k, ...rest] = line.split("::");
+    if (k && rest.length) notes[k.trim()] = rest.join("::").trim();
+  });
+
+  if (id) {
+    const s = state.songs.find(x => x.id === id);
+    if (s) { Object.assign(s, { title, artist, lyrics, notes }); addLog(`Edited song "${title}"`); }
+  } else {
+    state.songs.unshift({ id: "s_" + Date.now(), title, artist, lyrics, notes });
+    addLog(`Added song "${title}"`);
+  }
+  saveState();
+  closeAllModals();
+  renderAll();
+};
+
+// ===== Auth UI & Flows =====
+document.getElementById("btn-auth").onclick = () => {
+  if (state.sessionUser) {
+    state.sessionUser = null;
+    saveState();
+    clearLoginInputs();
+    renderAll();
+    return;
+  }
+  clearLoginInputs();
+  document.getElementById("auth-message").classList.add("hidden");
+  openModal("modal-auth");
+};
+
+document.querySelectorAll("[data-auth-tab]").forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll("[data-auth-tab]").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    ["login", "signup", "forgot", "status"].forEach(t => {
+      document.getElementById("form-" + t).classList.toggle("hidden", t !== btn.dataset.authTab);
+    });
+    document.getElementById("auth-message").classList.add("hidden");
+  };
+});
+
+function showAuthMsg(text) {
+  const el = document.getElementById("auth-message");
+  el.textContent = text;
+  el.classList.remove("hidden");
+}
+
+document.getElementById("form-login").onsubmit = async (e) => {
+  e.preventDefault();
+  const uname = document.getElementById("login-username").value.trim();
+  const pw = document.getElementById("login-password").value;
+  const user = state.users.find(u => u.username.toLowerCase() === uname.toLowerCase());
+  if (!user) return showAuthMsg("Invalid username or password.");
+  if (user.banned) return showAuthMsg("This account is banned.");
+  if (user.mustChangePassword && user.tempCreatedAt && isExpired(user.tempCreatedAt)) {
+    return showAuthMsg("Temporary password expired. Please submit a new Forgot Password request.");
+  }
+  const hash = await hashPassword(pw);
+  if (user.passwordHash !== hash) return showAuthMsg("Invalid username or password.");
+
+  state.sessionUser = { username: user.username };
+  saveState();
+  clearLoginInputs();
+  closeAllModals();
+  renderAll();
+  if (user.mustChangePassword) openModal("modal-force-pw");
+};
+
+document.getElementById("form-force-pw").onsubmit = async (e) => {
+  e.preventDefault();
+  const p1 = document.getElementById("new-pw-input").value;
+  const p2 = document.getElementById("confirm-pw-input").value;
+  if (p1 !== p2) {
+    const m = document.getElementById("force-pw-msg");
+    m.textContent = "Passwords do not match.";
+    m.classList.remove("hidden");
+    return;
+  }
+  const user = getCurrentUser();
+  if (!user) return;
+  user.passwordHash = await hashPassword(p1);
+  user.mustChangePassword = false;
+  delete user.tempCreatedAt;
+  saveState();
+  e.target.reset();
+  closeAllModals();
+};
+
+document.getElementById("form-signup").onsubmit = async (e) => {
+  e.preventDefault();
+  const uname = document.getElementById("signup-username").value.trim();
+  const pw = document.getElementById("signup-password").value;
+  if (state.users.some(u => u.username.toLowerCase() === uname.toLowerCase())) {
+    return showAuthMsg("That username is already taken.");
+  }
+  const check = canSubmitAuthRequest(state.requests, uname, "signup");
+  if (!check.ok) return showAuthMsg(check.msg);
+
+  const ticket = makeTicket();
+  state.requests.unshift({
+    ticket,
+    type: "signup",
+    username: uname,
+    passwordHash: await hashPassword(pw),
+    status: "Pending",
+    createdAt: Date.now()
+  });
+  saveState();
+  renderAll();
+  showAuthMsg(`Request submitted! Track with code: ${ticket}`);
+  e.target.reset();
+};
+
+document.getElementById("form-forgot").onsubmit = (e) => {
+  e.preventDefault();
+  const uname = document.getElementById("forgot-username").value.trim();
+  const check = canSubmitAuthRequest(state.requests, uname, "reset");
+  if (!check.ok) return showAuthMsg(check.msg);
+
+  const ticket = makeTicket();
+  state.requests.unshift({
+    ticket,
+    type: "reset",
+    username: uname,
+    status: "Pending",
+    createdAt: Date.now()
+  });
+  saveState();
+  renderAll();
+  showAuthMsg(`If that account exists, a reset request was sent. Ticket: ${ticket}`);
+  e.target.reset();
+};
+
+document.getElementById("form-status").onsubmit = (e) => {
+  e.preventDefault();
+  const code = document.getElementById("status-ticket").value.trim().toUpperCase();
+  const req = state.requests.find(r => r.ticket === code);
+  const box = document.getElementById("status-result");
+  box.classList.remove("hidden");
+  if (!req) {
+    box.textContent = "Ticket not found.";
+    return;
+  }
+  const expiredNote = req.status === "Pending" && isExpired(req.createdAt) ? " (Expired)" : "";
+  box.textContent = `${req.ticket} • ${req.type.toUpperCase()} • Status: ${req.status}${expiredNote}`;
+};
+
+// ===== Admin Console =====
+document.getElementById("btn-admin-panel").onclick = () => {
+  renderAdminConsole();
+  openModal("modal-admin");
+};
+
+document.querySelectorAll("[data-admin-tab]").forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll("[data-admin-tab]").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    ["inbox", "suggestions", "admins", "log", "notice"].forEach(t => {
+      const el = document.getElementById("admin-tab-" + t);
+      if (el) el.classList.toggle("hidden", t !== btn.dataset.adminTab);
+    });
+  };
+});
+
+document.getElementById("form-announcement").onsubmit = (e) => {
+  e.preventDefault();
+  state.announcement = document.getElementById("input-announcement").value.trim();
+  addLog("Updated pinned announcement");
+  saveState();
+  renderAll();
+  closeAllModals();
+};
+document.getElementById("btn-clear-announcement").onclick = () => {
+  state.announcement = "";
+  saveState();
+  renderAll();
+};
+
+// ===== Main Admin Direct Create User =====
+const createUserForm = document.getElementById("form-create-user");
+const newUserRoleSelect = document.getElementById("new-user-role");
+const newUserPermsBox = document.getElementById("new-user-perms");
+
+function showCreateUserMsg(text) {
+  const el = document.getElementById("create-user-msg");
+  el.textContent = text;
+  el.classList.remove("hidden");
+}
+
+newUserRoleSelect.addEventListener("change", () => {
+  newUserPermsBox.classList.toggle("hidden", newUserRoleSelect.value !== "admin");
+});
+
+createUserForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const me = getCurrentUser();
+  if (!me || me.role !== "main-admin") {
+    return showCreateUserMsg("Only Main Admin can create accounts directly.");
+  }
+
+  const username = document.getElementById("new-user-username").value.trim();
+  const password = document.getElementById("new-user-password").value;
+  const role = newUserRoleSelect.value === "admin" ? "admin" : "user";
+  const forceChange = document.getElementById("new-user-force-pw").checked;
+
+  if (!/^[a-zA-Z0-9._-]{2,24}$/.test(username)) {
+    return showCreateUserMsg("Use 2-24 letters, numbers, dots, underscores, or hyphens.");
+  }
+
+  if (state.users.some(u => u.username.toLowerCase() === username.toLowerCase())) {
+    return showCreateUserMsg("Username already exists.");
+  }
+
+  if (role === "admin" && !canAddCoAdmin(state.users)) {
+    return showCreateUserMsg(`Admin cap reached! Max ${AUTH_RULES.MAX_ADMINS} admins allowed.`);
+  }
+
+  const permissions = role === "admin"
+    ? {
+        manageSongs: document.getElementById("new-perm-songs").checked,
+        manageApprovals: document.getElementById("new-perm-approvals").checked,
+        manageAdmins: false
+      }
+    : defaultPermissions("user");
+
+  const newUser = {
+    username,
+    passwordHash: await hashPassword(password),
+    role,
+    banned: false,
+    permissions,
+    mustChangePassword: forceChange
+  };
+  if (forceChange) newUser.tempCreatedAt = Date.now();
+
+  state.users.push(newUser);
+  addLog(`Created ${role} account "${username}"`);
+  saveState();
+
+  createUserForm.reset();
+  newUserPermsBox.classList.add("hidden");
+  showCreateUserMsg(`Created ${role === "admin" ? "Co-Admin" : "Normal User"} "${username}".`);
+  renderAll();
+  renderAdminConsole();
+};
+
+function renderAdminConsole() {
+  const me = getCurrentUser();
+  const inbox = document.getElementById("admin-tab-inbox");
+  const sugEl = document.getElementById("admin-tab-suggestions");
+  const adminsListEl = document.getElementById("admins-list");
+  const logEl = document.getElementById("admin-tab-log");
+
+  if (!hasPermission(me, "manageApprovals")) {
+    inbox.innerHTML = `<p class="muted">You do not have permission to manage approvals.</p>`;
+  } else if (!state.requests.length) {
+    inbox.innerHTML = `<p class="muted">No requests yet.</p>`;
+  } else {
+    inbox.innerHTML = state.requests.map(r => {
+      const expired = r.status === "Pending" && isExpired(r.createdAt);
+      return `
+      <div class="admin-card">
+        <div class="admin-card-row">
+          <span><strong>${escapeHtml(r.username)}</strong> • ${r.type.toUpperCase()} • <code>${r.ticket}</code></span>
+          <span class="muted">${expired ? "Expired" : r.status}</span>
+        </div>
+        ${r.status === "Pending" && !expired ? `
+          <div class="form-actions" style="margin-top:8px;">
+            <button class="btn-primary" data-approve="${r.ticket}">${r.type === "signup" ? "Approve" : "Reset Temp PW"}</button>
+            <button class="btn-danger" data-reject="${r.ticket}">Reject</button>
+          </div>` : ""}
+      </div>`;
+    }).join("");
+
+    inbox.querySelectorAll("[data-approve]").forEach(btn => btn.onclick = async () => {
+      const req = state.requests.find(x => x.ticket === btn.dataset.approve);
+      if (!req) return;
+      if (req.type === "signup") {
+        if (!state.users.some(u => u.username.toLowerCase() === req.username.toLowerCase())) {
+          state.users.push({
+            username: req.username,
+            passwordHash: req.passwordHash,
+            role: "user",
+            banned: false,
+            permissions: defaultPermissions("user"),
+            mustChangePassword: false
+          });
+        }
+        req.status = "Approved";
+        addLog(`Approved signup for "${req.username}"`);
+      } else {
+        const u = state.users.find(x => x.username.toLowerCase() === req.username.toLowerCase());
+        if (u) {
+          const tempPw = "temp" + Math.floor(1000 + Math.random() * 9000);
+          u.passwordHash = await hashPassword(tempPw);
+          u.mustChangePassword = true;
+          u.tempCreatedAt = Date.now();
+          alert(`Temporary password for ${u.username}: ${tempPw} (expires in 24h)`);
+        }
+        req.status = "Reset Done";
+        addLog(`Reset password for "${req.username}"`);
+      }
+      saveState();
+      renderAll();
+      renderAdminConsole();
+    });
+
+    inbox.querySelectorAll("[data-reject]").forEach(btn => btn.onclick = () => {
+      const req = state.requests.find(x => x.ticket === btn.dataset.reject);
+      if (!req) return;
+      req.status = "Rejected";
+      addLog(`Rejected ${req.type} for "${req.username}"`);
+      saveState();
+      renderAll();
+      renderAdminConsole();
+    });
+  }
+
+  if (sugEl) {
+    sugEl.innerHTML = state.suggestions.length
+      ? state.suggestions.map(s => `
+          <div class="admin-card">
+            <div class="admin-card-row">
+              <span><strong>${escapeHtml(s.username)}</strong> • ${escapeHtml(s.type)} • <span class="muted">${escapeHtml(s.status)}</span></span>
+              <div class="form-actions">
+                ${s.status === "Pending" ? `<button class="btn-primary" data-sug-done="${s.id}">Mark Done</button>` : ""}
+                <button class="btn-danger" data-sug-del="${s.id}">Delete</button>
+              </div>
+            </div>
+            <p style="margin-top:8px;">${escapeHtml(s.message)}</p>
+          </div>
+        `).join("")
+      : `<p class="muted">No suggestions yet.</p>`;
+
+    sugEl.querySelectorAll("[data-sug-done]").forEach(b => b.onclick = () => {
+      const item = state.suggestions.find(x => x.id === b.dataset.sugDone);
+      if (item) item.status = "Done";
+      saveState(); renderAll(); renderAdminConsole();
+    });
+    sugEl.querySelectorAll("[data-sug-del]").forEach(b => b.onclick = () => {
+      state.suggestions = state.suggestions.filter(x => x.id !== b.dataset.sugDel);
+      saveState(); renderAll(); renderAdminConsole();
+    });
+  }
+
+  const adminCount = state.users.filter(u => (u.role === "main-admin" || u.role === "admin") && !u.banned).length;
+  const isMainAdmin = me?.role === "main-admin";
+
+  createUserForm.classList.toggle("hidden", !isMainAdmin);
+  document.getElementById("admin-cap-label").textContent =
+    `Admins: ${adminCount} / ${AUTH_RULES.MAX_ADMINS} (1 Main + max 2 Co-Admins)`;
+
+  const roleOptionAdmin = newUserRoleSelect.querySelector('option[value="admin"]');
+  if (roleOptionAdmin) {
+    roleOptionAdmin.disabled = !canAddCoAdmin(state.users);
+    roleOptionAdmin.textContent = roleOptionAdmin.disabled ? "Co-Admin (Cap Reached)" : "Co-Admin";
+  }
+
+  adminsListEl.innerHTML = state.users.map(u => `
+    <div class="admin-card">
+      <div class="admin-card-row">
+        <span><strong>${escapeHtml(u.username)}</strong> <span class="muted">(${u.role})</span> ${u.banned ? `<span class="badge">BANNED</span>` : ""}</span>
+        ${isMainAdmin && u.role !== "main-admin" ? `
+          <div class="form-actions">
+            <button class="btn-ghost" data-toggle-admin="${escapeHtml(u.username)}">
+              ${u.role === "admin" ? "Demote to User" : "Make Co-Admin"}
+            </button>
+            <button class="btn-ghost" data-reset-user="${escapeHtml(u.username)}">Reset PW</button>
+            <button class="btn-ghost" data-ban-user="${escapeHtml(u.username)}">${u.banned ? "Unban" : "Ban"}</button>
+            <button class="btn-danger" data-del-user="${escapeHtml(u.username)}">Delete</button>
+          </div>` : ""}
+      </div>
+      ${isMainAdmin && u.role === "admin" ? `
+        <div class="perm-toggles">
+          <label><input type="checkbox" data-perm="manageSongs" data-user="${escapeHtml(u.username)}" ${u.permissions?.manageSongs ? "checked" : ""}/> Songs/Notes</label>
+          <label><input type="checkbox" data-perm="manageApprovals" data-user="${escapeHtml(u.username)}" ${u.permissions?.manageApprovals ? "checked" : ""}/> User Approvals</label>
+        </div>` : ""}
+    </div>
+  `).join("");
+
+  adminsListEl.querySelectorAll("[data-toggle-admin]").forEach(btn => btn.onclick = () => {
+    const u = state.users.find(x => x.username === btn.dataset.toggleAdmin);
+    if (!u) return;
+    if (u.role === "admin") {
+      u.role = "user";
+      u.permissions = defaultPermissions("user");
+      addLog(`Demoted "${u.username}" to user`);
+    } else {
+      if (!canAddCoAdmin(state.users)) {
+        alert(`Admin cap reached! Max ${AUTH_RULES.MAX_ADMINS} admins allowed.`);
+        return;
+      }
+      u.role = "admin";
+      u.permissions = defaultPermissions("admin");
+      addLog(`Promoted "${u.username}" to co-admin`);
+    }
+    saveState();
+    renderAll();
+    renderAdminConsole();
+  });
+
+  adminsListEl.querySelectorAll("[data-reset-user]").forEach(btn => btn.onclick = async () => {
+    const u = state.users.find(x => x.username === btn.dataset.resetUser);
+    if (!u) return;
+    const tempPw = "temp" + Math.floor(1000 + Math.random() * 9000);
+    u.passwordHash = await hashPassword(tempPw);
+    u.mustChangePassword = true;
+    u.tempCreatedAt = Date.now();
+    addLog(`Reset password for "${u.username}"`);
+    saveState();
+    alert(`Temporary password for ${u.username}: ${tempPw} (expires in 24h)`);
+  });
+
+  adminsListEl.querySelectorAll("[data-ban-user]").forEach(btn => btn.onclick = () => {
+    const u = state.users.find(x => x.username === btn.dataset.banUser);
+    if (!u) return;
+    u.banned = !u.banned;
+    addLog(`${u.banned ? "Banned" : "Unbanned"} "${u.username}"`);
+    saveState();
+    renderAll();
+    renderAdminConsole();
+  });
+
+  adminsListEl.querySelectorAll("[data-del-user]").forEach(btn => btn.onclick = () => {
+    const targetName = btn.dataset.delUser;
+    if (!confirm(`Delete user "${targetName}"?`)) return;
+    state.users = state.users.filter(x => x.username !== targetName);
+    addLog(`Deleted user "${targetName}"`);
+    saveState();
+    renderAll();
+    renderAdminConsole();
+  });
+
+  adminsListEl.querySelectorAll("[data-perm]").forEach(cb => cb.onchange = () => {
+    const u = state.users.find(x => x.username === cb.dataset.user);
+    if (!u) return;
+    u.permissions = u.permissions || defaultPermissions("admin");
+    u.permissions[cb.dataset.perm] = cb.checked;
+    addLog(`Updated ${cb.dataset.perm} for "${u.username}" -> ${cb.checked}`);
+    saveState();
+  });
+
+  logEl.innerHTML = state.logs.length
+    ? state.logs.map(l => `<div class="admin-card"><strong>${escapeHtml(l.who)}</strong> — ${escapeHtml(l.action)} <span class="muted small">(${escapeHtml(l.time)})</span></div>`).join("")
+    : `<p class="muted">No activity logged yet.</p>`;
+}
+
+initState();
