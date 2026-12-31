@@ -1,4 +1,5 @@
-const STORAGE_KEY = "lyricnote_state_v6";
+const STORAGE_KEY = "lyricnote_state_v7";
+const SONGS_DATA_URL = "./songs-data.json";
 
 const AUTH_RULES = {
   MAX_ADMINS: 3, // 1 Main Admin + max 2 Co-Admins
@@ -13,7 +14,7 @@ const SHARE_CARD_THEMES = {
   vinyl: { bgTop: "#27272a", bgBottom: "#09090b", accent: "#f59e0b", sub: "#a1a1aa", text: "#fafafa" }
 };
 
-// Metadata & notes from backup (add full lyrics locally via Import Backup or your private build)
+// Metadata & notes from backup (full lyrics load from ./songs-data.json or Import Backup)
 const DEFAULT_SONGS = [
   { id: "s_1798727695355", title: "Kesariya", artist: "Arijit Singh", lyrics: "", notes: {} },
   { id: "s_1798727606852", title: "Hawayein", artist: "Arijit Singh", lyrics: "", notes: {} },
@@ -199,6 +200,51 @@ let lineSelectMode = false;
 let selectedLineIndices = [];
 let activeShareTheme = "midnight";
 
+async function hydrateLyricsFromRepo() {
+  try {
+    const res = await fetch(SONGS_DATA_URL, { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const bundled = Array.isArray(data) ? data : data.songs;
+    if (!Array.isArray(bundled) || !bundled.length) return;
+
+    const byId = new Map(bundled.map(s => [s.id, s]));
+    let changed = false;
+
+    state.songs = state.songs.map(song => {
+      const src = byId.get(song.id);
+      if (!src) return song;
+      const mergedLyrics = song.lyrics || src.lyrics || "";
+      const mergedNotes = Object.keys(song.notes || {}).length ? song.notes : (src.notes || {});
+      if (mergedLyrics !== (song.lyrics || "") || mergedNotes !== song.notes) {
+        changed = true;
+      }
+      return {
+        ...song,
+        title: song.title || src.title,
+        artist: song.artist || src.artist,
+        lyrics: mergedLyrics,
+        notes: mergedNotes
+      };
+    });
+
+    bundled.forEach(src => {
+      if (src?.id && !state.songs.some(s => s.id === src.id)) {
+        state.songs.push({
+          id: src.id,
+          title: src.title || "Untitled",
+          artist: src.artist || "Unknown",
+          lyrics: src.lyrics || "",
+          notes: src.notes || {}
+        });
+        changed = true;
+      }
+    });
+
+    if (changed) saveState();
+  } catch {}
+}
+
 async function initState() {
   const saved = localStorage.getItem(STORAGE_KEY);
   if (saved) {
@@ -223,6 +269,8 @@ async function initState() {
     });
     saveState();
   }
+
+  await hydrateLyricsFromRepo();
   applyAppearance();
   renderAll();
 }
