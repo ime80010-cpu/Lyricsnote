@@ -1,4 +1,4 @@
-const STORAGE_KEY = "lyricnote_state_v5";
+const STORAGE_KEY = "lyricnote_state_v6";
 
 const AUTH_RULES = {
   MAX_ADMINS: 3, // 1 Main Admin + max 2 Co-Admins
@@ -13,8 +13,57 @@ const SHARE_CARD_THEMES = {
   vinyl: { bgTop: "#27272a", bgBottom: "#09090b", accent: "#f59e0b", sub: "#a1a1aa", text: "#fafafa" }
 };
 
-// Paste the "songs" array from lyricnote-backup.json here when publishing defaults
-const DEFAULT_SONGS = [];
+// Metadata & notes from backup (add full lyrics locally via Import Backup or your private build)
+const DEFAULT_SONGS = [
+  { id: "s_1798727695355", title: "Kesariya", artist: "Arijit Singh", lyrics: "", notes: {} },
+  { id: "s_1798727606852", title: "Hawayein", artist: "Arijit Singh", lyrics: "", notes: {} },
+  { id: "s_1798727510086", title: "Shayad", artist: "Arijit Singh", lyrics: "", notes: {} },
+  { id: "s_1798727344751", title: "Bol do naa zara", artist: "Armaan Malik", lyrics: "", notes: {} },
+  { id: "s_1798727178793", title: "bol kaffara kya hoga", artist: "Neha Kakkar, Farhan Sabri", lyrics: "", notes: {} },
+  { id: "s_1798725807934", title: "Dil galati kar baitha hai", artist: "Jubin Nautiyal", lyrics: "", notes: {} },
+  { id: "s_1798725687899", title: "Dil sambhal ja zara", artist: "Mohd. Irfan, Arijit & Saim Bhat", lyrics: "", notes: {} },
+  { id: "s_1798724471040", title: "Dil pe zakhm", artist: "Jubin Nautiyal", lyrics: "", notes: {} },
+  { id: "s_1798724347642", title: "Charley Charley waal", artist: "Anushka Gautam", lyrics: "", notes: {} },
+  { id: "s_1798723525932", title: "Sanson ki mala -  Qawwali", artist: "Ustad Nusrat Fateh Ali Khan", lyrics: "", notes: {} },
+  { id: "s_1798721108139", title: "Sochta hu ki woh -  Qawali", artist: "Ustad Nusrat Fateh Ali Khan", lyrics: "", notes: {} },
+  { id: "s_1798214532894", title: "Filhall", artist: "B. Praak", lyrics: "", notes: {} },
+  { id: "s_1798212993740", title: "Bairan", artist: "Banjaare", lyrics: "", notes: {} },
+  { id: "s_1798212916732", title: "Barsaat", artist: "Banjaare", lyrics: "", notes: {} },
+  { id: "s_1798211120258", title: "Pal", artist: "Arijit Singh & Shreya Ghoshal", lyrics: "", notes: {} },
+  { id: "s_1798211051152", title: "Khushi ke pal", artist: "Arijit Singh", lyrics: "", notes: {} },
+  { id: "s_1798210939040", title: "Ishq", artist: "Rauhan Malik & Faheem Abdullah", lyrics: "", notes: {} },
+  { id: "s_1798210740296", title: "Dard dilon ke", artist: "Mohammed Irfan", lyrics: "", notes: {} },
+  { id: "s_1798210527461", title: "Khamoshiyan", artist: "Arijit Singh", lyrics: "", notes: {} },
+  { id: "s_1798210185217", title: "Tu jaane na", artist: "Atif Aslam", lyrics: "", notes: {} },
+  { id: "s_1798181593212", title: "Kaun tujhe yun pyar karega", artist: "Palak Muchhal", lyrics: "", notes: {} },
+  { id: "s_1798180773696", title: "Tu hai kahan reply version", artist: "Shuddhi", lyrics: "", notes: {} },
+  { id: "s_1798180663837", title: "Tu hai kahan", artist: "AUR", lyrics: "", notes: {} },
+  { id: "s_1798180577082", title: "Kahani suno 2.0", artist: "Kaifi  Khalil", lyrics: "", notes: {} },
+  { id: "s_1798180454179", title: "Sanson ki mala", artist: "Nusrat Fateh Ali Khan", lyrics: "", notes: {} },
+  { id: "s_1798180336553", title: "Kaise hua", artist: "Vishal Mishra", lyrics: "", notes: {} },
+  { id: "s_1798180094946", title: "Deewana Deewana", artist: "A. R. Rehman", lyrics: "", notes: {} },
+  { id: "s_1798180001709", title: "Piya ghar aavenge", artist: "Kailash Kher", lyrics: "", notes: {} },
+  { id: "s_1798179841623", title: "Janam janam", artist: "Arijit Singh", lyrics: "", notes: {} },
+  { id: "s_1798179572837", title: "Tum hi ho", artist: "Arijit Singh", lyrics: "", notes: {} },
+  { id: "s_1798179510376", title: "Teri deewani", artist: "Kailash Kher", lyrics: "", notes: {} },
+  { id: "s_1798126902606", title: "Unke andaaz e karam", artist: "Madhur Sharma", lyrics: "", notes: {} },
+  { id: "s_1798126708905", title: "Zihaal-e-miskin", artist: "Vishal Mishra & Shreya Ghoshal", lyrics: "", notes: {} },
+  { id: "s_1798124481827", title: "Sitaare", artist: "Arijit Singh", lyrics: "", notes: {} },
+  { id: "s_1798124379510", title: "Ae dil hai mushkil", artist: "Arijit Singh", lyrics: "", notes: {} },
+  { id: "s_1798124173951", title: "Hai katha sangram ki", artist: "Sanjay Wadnerkar", lyrics: "", notes: {} },
+  { id: "s_1798122774418", title: "Wahi karn hu main", artist: "Ravan", lyrics: "", notes: {} },
+  { id: "s_1798120719569", title: "Aaj bhi 2", artist: "Vishal Mishra", lyrics: "", notes: {} },
+  { id: "s_1798120453201", title: "Aaj bhi", artist: "Vishal Mishra", lyrics: "", notes: {} },
+  {
+    id: "s1",
+    title: "Khairiyat",
+    artist: "Arijit Singh",
+    lyrics: "",
+    notes: {
+      "Khairiyat pucho, kabhi to kaifiyat pucho": "Opening plea—asking not just how they are, but how they truly feel."
+    }
+  }
+];
 
 async function hashPassword(str) {
   if (window.crypto?.subtle) {
@@ -91,12 +140,42 @@ function clearLoginInputs() {
 
 let state = {
   songs: DEFAULT_SONGS,
-  users: [],
-  requests: [],
+  users: [
+    {
+      username: "admin",
+      passwordHash: "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9",
+      role: "main-admin",
+      permissions: { manageSongs: true, manageApprovals: true, manageAdmins: true },
+      mustChangePassword: false
+    },
+    {
+      username: "Akash",
+      passwordHash: "a6eac1a0ae42d3e466b45dd4610e18decdb339b59bda075853ae0229fd4edc35",
+      role: "admin",
+      banned: false,
+      permissions: { manageSongs: false, manageApprovals: true, manageAdmins: false },
+      mustChangePassword: false
+    },
+    {
+      username: "Yuvraj",
+      passwordHash: "5b575afb206ccbfc1ba967adf989d6becda41dd64aa82efdd3b6a186bad396a6",
+      role: "admin",
+      banned: false,
+      permissions: { manageSongs: true, manageApprovals: true, manageAdmins: false },
+      mustChangePassword: false
+    }
+  ],
+  requests: [
+    { ticket: "TKT-5003", type: "signup", username: "Yuvraj", status: "Approved", createdAt: 1798215394608 },
+    { ticket: "TKT-9850", type: "reset", username: "Akash", status: "Reset Done", createdAt: 1798215213957 }
+  ],
   suggestions: [],
   favorites: [],
   logs: [
-    { time: "12/31/2026, 8:04:55 PM", who: "admin", action: 'Added song "Kesariya"' }
+    { time: "12/31/2026, 8:04:55 PM", who: "admin", action: 'Added song "Kesariya"' },
+    { time: "12/25/2026, 11:06:42 PM", who: "admin", action: 'Edited song "Filhall"' },
+    { time: "12/25/2026, 9:47:11 PM", who: "admin", action: 'Promoted "Yuvraj" to co-admin' },
+    { time: "12/25/2026, 9:47:07 PM", who: "admin", action: 'Promoted "Akash" to co-admin' }
   ],
   recentIds: [
     "s_1798214532894",
@@ -127,7 +206,9 @@ async function initState() {
   }
   state.suggestions ??= [];
   state.favorites ??= [];
-  state.songs ??= [];
+  if (!Array.isArray(state.songs) || !state.songs.length) {
+    state.songs = DEFAULT_SONGS;
+  }
 
   if (!state.users.length) {
     const pw = await hashPassword("admin123");
@@ -232,7 +313,7 @@ function renderRecentStrip() {
 
 function findSnippet(song, q) {
   if (!q) return "";
-  const lines = song.lyrics.split("\n");
+  const lines = (song.lyrics || "").split("\n");
   const matchedLine = lines.find(l => l.toLowerCase().includes(q));
   if (matchedLine) return `“${matchedLine}”`;
   const noteHit = Object.entries(song.notes || {}).find(([, n]) => n.toLowerCase().includes(q));
@@ -249,7 +330,7 @@ function renderSongList() {
     const noteText = Object.values(song.notes || {}).join(" ").toLowerCase();
     return song.title.toLowerCase().includes(q) ||
            song.artist.toLowerCase().includes(q) ||
-           song.lyrics.toLowerCase().includes(q) ||
+           (song.lyrics || "").toLowerCase().includes(q) ||
            noteText.includes(q);
   });
 
@@ -334,7 +415,8 @@ function updateSelectionToolbar() {
 function renderSongLyrics(song) {
   const lyricsEl = document.getElementById("view-song-lyrics");
   const popover = document.getElementById("note-popover");
-  const lines = song.lyrics.split("\n");
+  const rawLyrics = song.lyrics || "No lyrics loaded yet. Import your backup JSON or edit this track.";
+  const lines = rawLyrics.split("\n");
 
   lyricsEl.innerHTML = lines.map((line, idx) => {
     const note = song.notes?.[line.trim()];
@@ -500,7 +582,7 @@ document.getElementById("btn-clear-selection")?.addEventListener("click", () => 
 });
 
 function buildSharePayload(song) {
-  const lines = song.lyrics.split("\n");
+  const lines = (song.lyrics || "").split("\n");
   if (selectedLineIndices.length) {
     const picked = selectedLineIndices.map(i => (lines[i] || "").trim()).filter(Boolean);
     const quote = picked.join("\n") || song.title;
@@ -689,7 +771,7 @@ document.getElementById("btn-edit-song").onclick = () => {
   document.getElementById("edit-song-id").value = song.id;
   document.getElementById("input-song-title").value = song.title;
   document.getElementById("input-song-artist").value = song.artist;
-  document.getElementById("input-song-lyrics").value = song.lyrics;
+  document.getElementById("input-song-lyrics").value = song.lyrics || "";
   document.getElementById("input-song-notes").value = Object.entries(song.notes || {}).map(([k, v]) => `${k} :: ${v}`).join("\n");
   closeAllModals();
   openModal("modal-song-form");
