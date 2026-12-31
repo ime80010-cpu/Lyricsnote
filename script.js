@@ -1289,5 +1289,46 @@ function renderAdminConsole() {
     ? state.logs.map(l => `<div class="admin-card"><strong>${escapeHtml(l.who)}</strong> — ${escapeHtml(l.action)} <span class="muted small">(${escapeHtml(l.time)})</span></div>`).join("")
     : `<p class="muted">No activity logged yet.</p>`;
 }
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyAWdfu6n_icxouE7vDCo_HPSYLehrIddJ8",
+  authDomain: "lyricsnote-762dc.firebaseapp.com",
+  databaseURL: "https://lyricsnote-762dc-default-rtdb.firebaseio.com",
+  projectId: "lyricsnote-762dc",
+  storageBucket: "lyricsnote-762dc.firebasestorage.app",
+  messagingSenderId: "759283079506",
+  appId: "1:759283079506:web:b99b3aa94f7d25eb6d428b"
+};
+
+function initReadOnlyLiveSync() {
+  if (!window.firebase || !FIREBASE_CONFIG.databaseURL.startsWith("https://")) return;
+  if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+
+  const db = firebase.database();
+
+  db.ref("songs").on("value", (snap) => {
+    const val = snap.val();
+    if (!val) return;
+    const cloudSongs = Array.isArray(val) ? val.filter(Boolean) : Object.values(val);
+    if (!cloudSongs.length) return;
+
+    state.songs = cloudSongs;
+    saveState();
+    renderRecentStrip();
+    renderSongList();
+    if (currentSongId) {
+      const active = state.songs.find(s => s.id === currentSongId);
+      if (active) renderSongLyrics(active);
+    }
+  });
+
+  db.ref("announcement").on("value", (snap) => {
+    const text = snap.val();
+    if (typeof text === "string") {
+      state.announcement = text;
+      saveState();
+      renderAll();
+    }
+  });
+}
 
 initState();
