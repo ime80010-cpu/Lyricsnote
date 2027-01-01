@@ -886,6 +886,16 @@ document.getElementById("form-profile-username")?.addEventListener("submit", asy
   addLog(`Renamed "${oldName}" -> "${nextName}"`);
   saveState();
   await Promise.all([syncUsersToCloud(), syncSuggestionsToCloud(), syncRequestsToCloud()]);
+  if (firebaseDbInstance && me.uid) {
+    await firebaseDbInstance.ref(`profiles/${me.uid}`).update({
+      username: nextName,
+      updatedAt: Date.now()
+    }).catch(() => {});
+  }
+  renderAll();
+  saveState();
+  
+  await Promise.all([syncUsersToCloud(), syncSuggestionsToCloud(), syncRequestsToCloud()]);
   renderAll();
   closeAllModals();
   alert(`Username updated to ${nextName}.`);
