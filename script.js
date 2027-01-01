@@ -2,9 +2,9 @@ const STORAGE_KEY = "lyricnote_state_v8";
 const SONGS_DATA_URL = "./songs-data.json";
 
 const AUTH_RULES = {
-  MAX_ADMINS: 3, // 1 Main Admin + max 2 Co-Admins
-  RESET_COOLDOWN_MS: 5 * 60 * 1000, // 5 min cooldown
-  TEMP_PASSWORD_TTL_MS: 24 * 60 * 60 * 1000 // 24h expiry
+  MAX_ADMINS: 3,
+  RESET_COOLDOWN_MS: 5 * 60 * 1000,
+  TEMP_PASSWORD_TTL_MS: 24 * 60 * 60 * 1000
 };
 
 const SHARE_CARD_THEMES = {
@@ -79,12 +79,11 @@ let firebaseReady = false;
 let firebaseAuthInstance = null;
 let firebaseDbInstance = null;
 let isSigningOutManually = false;
+let popoverTimer = null;
 
 function ensureFirebaseInit() {
   if (!window.firebase || !FIREBASE_CONFIG.databaseURL.startsWith("https://")) return false;
-  if (!firebase.apps.length) {
-    firebase.initializeApp(FIREBASE_CONFIG);
-  }
+  if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
   firebaseAuthInstance = firebase.auth ? firebase.auth() : null;
   firebaseDbInstance = firebase.database ? firebase.database() : null;
   firebaseReady = true;
@@ -100,6 +99,7 @@ async function hashPassword(str) {
     const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
     return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
   }
+  console.warn("crypto.subtle unavailable — using insecure fallback hash. Serve over HTTPS.");
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
     h ^= str.charCodeAt(i);
@@ -131,19 +131,13 @@ function isExpired(ts, ttl = AUTH_RULES.TEMP_PASSWORD_TTL_MS) {
 function canSubmitAuthRequest(requests, username, type) {
   const now = Date.now();
   const norm = username.trim().toLowerCase();
-
   const active = requests.find(r =>
-    r.username.toLowerCase() === norm &&
-    r.type === type &&
-    r.status === "Pending" &&
-    !isExpired(r.createdAt)
+    r.username.toLowerCase() === norm && r.type === type && r.status === "Pending" && !isExpired(r.createdAt)
   );
   if (active) return { ok: false, msg: "A request is already pending for this username." };
-
   const last = [...requests]
     .filter(r => r.username.toLowerCase() === norm && r.type === type)
     .sort((a, b) => b.createdAt - a.createdAt)[0];
-
   if (last && (now - last.createdAt) < AUTH_RULES.RESET_COOLDOWN_MS) {
     const mins = Math.ceil((AUTH_RULES.RESET_COOLDOWN_MS - (now - last.createdAt)) / 60000);
     return { ok: false, msg: `Please wait ${mins} min before sending another request.` };
@@ -166,6 +160,13 @@ function clearLoginInputs() {
   const p = document.getElementById("login-password");
   if (u) u.value = "";
   if (p) p.value = "";
+}
+
+function randomPassword(len = 10) {
+  const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  let out = "";
+  for (let i = 0; i < len; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  return out;
 }
 
 let state = {
@@ -230,7 +231,11 @@ let selectedLineIndices = [];
 let activeShareTheme = "midnight";
 
 function saveState() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (e) {
+    console.warn("saveState failed (quota/private mode):", e);
+  }
 }
 
 async function syncPathToCloud(path, value) {
@@ -244,31 +249,19 @@ async function syncPathToCloud(path, value) {
 
 function syncSongsToCloud() {
   const map = {};
-  state.songs.forEach((s, idx) => {
-    map[s.id] = { ...s, order: idx };
-  });
+  state.songs.forEach((s, idx) => { map[s.id] = { ...s, order: idx }; });
   return syncPathToCloud("songs", map);
 }
 
 function syncUsersToCloud() {
   const map = {};
-  state.users.forEach(u => {
-    map[userKey(u.username)] = u;
-  });
+  state.users.forEach(u => { map[userKey(u.username)] = u; });
   return syncPathToCloud("users", map);
 }
 
-function syncRequestsToCloud() {
-  return syncPathToCloud("requests", state.requests);
-}
-
-function syncSuggestionsToCloud() {
-  return syncPathToCloud("suggestions", state.suggestions);
-}
-
-function syncLogsToCloud() {
-  return syncPathToCloud("logs", state.logs.slice(0, 80));
-}
+function syncRequestsToCloud() { return syncPathToCloud("requests", state.requests); }
+function syncSuggestionsToCloud() { return syncPathToCloud("suggestions", state.suggestions); }
+function syncLogsToCloud() { return syncPathToCloud("logs", state.logs.slice(0, 80)); }
 
 async function refreshUsersFromCloudOnce() {
   if (!ensureFirebaseInit() || !firebaseDbInstance) return;
@@ -303,9 +296,8 @@ async function hydrateLyricsFromRepo() {
       if (!src) return song;
       const mergedLyrics = song.lyrics || src.lyrics || "";
       const mergedNotes = Object.keys(song.notes || {}).length ? song.notes : (src.notes || {});
-      if (mergedLyrics !== (song.lyrics || "") || mergedNotes !== song.notes) {
-        changed = true;
-      }
+      const notesChanged = JSON.stringify(mergedNotes) !== JSON.stringify(song.notes || {});
+      if (mergedLyrics !== (song.lyrics || "") || notesChanged) changed = true;
       return {
         ...song,
         title: song.title || src.title,
@@ -341,15 +333,14 @@ async function initState() {
   state.favorites ??= [];
   state.requests ??= [];
   state.logs ??= [];
-  if (!Array.isArray(state.songs) || !state.songs.length) {
-    state.songs = DEFAULT_SONGS;
-  }
+  if (!Array.isArray(state.songs) || !state.songs.length) state.songs = DEFAULT_SONGS;
 
   if (!state.users.length) {
-    const pw = await hashPassword("admin123");
+    const pw = randomPassword(10);
+    const hash = await hashPassword(pw);
     state.users.push({
       username: "admin",
-      passwordHash: pw,
+      passwordHash: hash,
       role: "main-admin",
       banned: false,
       permissions: defaultPermissions("main-admin"),
@@ -358,6 +349,7 @@ async function initState() {
     });
     saveState();
     await syncUsersToCloud();
+    alert(`FIRST-TIME SETUP\n\nUsername: admin\nPassword: ${pw}\n\nSave this now — it will NOT be shown again. You will be forced to change it on first login.`);
   }
 
   await hydrateLyricsFromRepo();
@@ -370,7 +362,6 @@ async function initState() {
 function applyAppearance() {
   document.body.classList.toggle("light-theme", state.theme === "light");
   document.documentElement.style.setProperty("--accent", state.accent);
-
   const bgs = {
     default: "",
     aurora: "linear-gradient(135deg,#0f2027,#203a43,#2c5364)",
@@ -382,12 +373,10 @@ function applyAppearance() {
 
 function getCurrentUser() {
   if (!state.sessionUser) return null;
-
   const matchedLocal = state.users.find(
     x => x.username.toLowerCase() === String(state.sessionUser.username || "").toLowerCase()
   );
   if (matchedLocal?.banned) return null;
-
   if (state.sessionUser.uid) {
     const role = matchedLocal?.role || state.sessionUser.role || "user";
     return {
@@ -399,7 +388,6 @@ function getCurrentUser() {
       banned: false
     };
   }
-
   return matchedLocal || null;
 }
 
@@ -493,10 +481,7 @@ function renderSongList() {
   }
 
   container.innerHTML = `
-    <div class="track-list-header">
-      <span>Library</span>
-      <span>${countText}</span>
-    </div>
+    <div class="track-list-header"><span>Library</span><span>${countText}</span></div>
     <div class="song-list-frame" role="list">
       ${list.map(song => {
         const snippet = findSnippet(song, q);
@@ -548,7 +533,6 @@ function updateSelectionToolbar() {
   const countEl = document.getElementById("selection-count");
   const btnMode = document.getElementById("btn-select-lines");
   const hintEl = document.getElementById("lyrics-hint");
-
   btnMode?.classList.toggle("active", lineSelectMode);
   toolbar?.classList.toggle("hidden", !lineSelectMode);
   if (countEl) countEl.textContent = `${selectedLineIndices.length} lines selected (max 4)`;
@@ -611,8 +595,8 @@ function renderSongLyrics(song) {
       popover.style.left = Math.min(window.innerWidth - 300, e.clientX) + "px";
       popover.style.top = (e.clientY + 14) + "px";
       popover.classList.remove("hidden");
-      clearTimeout(openSong._t);
-      openSong._t = setTimeout(() => popover.classList.add("hidden"), 1500);
+      clearTimeout(popoverTimer);
+      popoverTimer = setTimeout(() => popover.classList.add("hidden"), 1500);
     });
   });
 }
@@ -656,7 +640,14 @@ function closeAllModals() {
 }
 
 document.querySelectorAll(".close-modal").forEach(btn => btn.onclick = closeAllModals);
-document.getElementById("search-input").addEventListener("input", renderSongList);
+
+// Debounced search
+let searchTimer = null;
+document.getElementById("search-input").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(renderSongList, 150);
+});
+
 document.getElementById("clear-artist-filter").onclick = () => { activeArtistFilter = null; renderAll(); };
 document.getElementById("dismiss-announcement").onclick = () => document.getElementById("announcement-banner").classList.add("hidden");
 
@@ -743,6 +734,7 @@ document.getElementById("btn-clear-selection")?.addEventListener("click", () => 
 
 function buildSharePayload(song) {
   const lines = (song.lyrics || "").split("\n");
+  if (!lineSelectMode) selectedLineIndices = [];
   if (selectedLineIndices.length) {
     const picked = selectedLineIndices.map(i => (lines[i] || "").trim()).filter(Boolean);
     const quote = picked.join("\n") || song.title;
@@ -763,7 +755,6 @@ function renderShareCardPreview(song, payload) {
     <blockquote>${escapeHtml(payload.quote)}</blockquote>
     ${payload.noteText ? `<div class="share-note">${escapeHtml(payload.noteText)}</div>` : ""}
     <div class="share-footer">LyricNote • ${escapeHtml(activeShareTheme.toUpperCase())}</div>`;
-
   document.querySelectorAll("[data-card-theme]").forEach(btn => {
     btn.classList.toggle("active", btn.dataset.cardTheme === activeShareTheme);
   });
@@ -790,41 +781,31 @@ function openShareModalForCurrentSong() {
       canvas.width = 960;
       canvas.height = 960;
       const ctx = canvas.getContext("2d");
-
       const grad = ctx.createLinearGradient(0, 0, 960, 960);
       grad.addColorStop(0, theme.bgTop);
       grad.addColorStop(1, theme.bgBottom);
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, 960, 960);
-
       ctx.fillStyle = theme.accent;
       ctx.fillRect(72, 140, 8, 680);
-
       ctx.fillStyle = theme.text;
       ctx.font = "700 46px sans-serif";
       ctx.fillText(song.title, 116, 205);
-
       ctx.fillStyle = theme.sub;
       ctx.font = "400 28px sans-serif";
       ctx.fillText(song.artist, 116, 255);
-
       ctx.fillStyle = theme.text;
       ctx.font = "600 32px sans-serif";
       const quoteLines = payload.quote.split("\n").slice(0, 4);
-      quoteLines.forEach((ql, idx) => {
-        ctx.fillText(ql.slice(0, 46), 116, 370 + idx * 54);
-      });
-
+      quoteLines.forEach((ql, idx) => ctx.fillText(ql.slice(0, 46), 116, 370 + idx * 54));
       if (payload.noteText) {
         ctx.fillStyle = theme.sub;
         ctx.font = "400 25px sans-serif";
         ctx.fillText(payload.noteText.slice(0, 72), 116, 630);
       }
-
       ctx.fillStyle = theme.sub;
       ctx.font = "600 20px sans-serif";
       ctx.fillText(`LYRICNOTE • ${activeShareTheme.toUpperCase()}`, 116, 800);
-
       const a = document.createElement("a");
       a.download = `${song.title.toLowerCase().replace(/\s+/g, "-")}-${activeShareTheme}-card.png`;
       a.href = canvas.toDataURL("image/png");
@@ -852,24 +833,14 @@ document.getElementById("form-profile-username")?.addEventListener("submit", asy
   e.preventDefault();
   const me = getCurrentUser();
   if (!me) return;
-
   const nextName = document.getElementById("input-new-username").value.trim();
   const msg = document.getElementById("profile-msg");
-  const showProfileMsg = (txt) => {
-    msg.textContent = txt;
-    msg.classList.remove("hidden");
-  };
+  const showProfileMsg = (txt) => { msg.textContent = txt; msg.classList.remove("hidden"); };
 
-  if (!/^[a-zA-Z0-9._-]{2,24}$/.test(nextName)) {
-    return showProfileMsg("Use 2-24 letters, numbers, dots, underscores, or hyphens.");
-  }
-  if (nextName === me.username) {
-    return showProfileMsg("Enter a different username.");
-  }
+  if (!/^[a-zA-Z0-9._-]{2,24}$/.test(nextName)) return showProfileMsg("Use 2-24 letters, numbers, dots, underscores, or hyphens.");
+  if (nextName === me.username) return showProfileMsg("Enter a different username.");
   await refreshUsersFromCloudOnce();
-  if (state.users.some(u => u.username.toLowerCase() === nextName.toLowerCase())) {
-    return showProfileMsg("That username is already taken.");
-  }
+  if (state.users.some(u => u.username.toLowerCase() === nextName.toLowerCase())) return showProfileMsg("That username is already taken.");
 
   const oldName = me.username;
   const localUser = state.users.find(u => u.username === oldName);
@@ -887,15 +858,8 @@ document.getElementById("form-profile-username")?.addEventListener("submit", asy
   saveState();
   await Promise.all([syncUsersToCloud(), syncSuggestionsToCloud(), syncRequestsToCloud()]);
   if (firebaseDbInstance && me.uid) {
-    await firebaseDbInstance.ref(`profiles/${me.uid}`).update({
-      username: nextName,
-      updatedAt: Date.now()
-    }).catch(() => {});
+    await firebaseDbInstance.ref(`profiles/${me.uid}`).update({ username: nextName, updatedAt: Date.now() }).catch(() => {});
   }
-  renderAll();
-  saveState();
-  
-  await Promise.all([syncUsersToCloud(), syncSuggestionsToCloud(), syncRequestsToCloud()]);
   renderAll();
   closeAllModals();
   alert(`Username updated to ${nextName}.`);
@@ -974,13 +938,11 @@ document.getElementById("song-form").onsubmit = async (e) => {
   const artist = document.getElementById("input-song-artist").value.trim();
   const lyrics = document.getElementById("input-song-lyrics").value.trim();
   const notesRaw = document.getElementById("input-song-notes").value.trim();
-
   const notes = {};
   notesRaw.split("\n").forEach(line => {
     const [k, ...rest] = line.split("::");
     if (k && rest.length) notes[k.trim()] = rest.join("::").trim();
   });
-
   if (id) {
     const s = state.songs.find(x => x.id === id);
     if (s) { Object.assign(s, { title, artist, lyrics, notes }); addLog(`Edited song "${title}"`); }
@@ -997,9 +959,7 @@ document.getElementById("song-form").onsubmit = async (e) => {
 document.getElementById("btn-auth").onclick = async () => {
   if (state.sessionUser) {
     isSigningOutManually = true;
-    if (firebaseAuthInstance?.signOut) {
-      await firebaseAuthInstance.signOut().catch(() => {});
-    }
+    if (firebaseAuthInstance?.signOut) await firebaseAuthInstance.signOut().catch(() => {});
     state.sessionUser = null;
     saveState();
     clearLoginInputs();
@@ -1054,9 +1014,7 @@ document.getElementById("form-login").onsubmit = async (e) => {
       renderAll();
       return;
     } catch (err) {
-      if (err.code !== "auth/user-not-found") {
-        return showAuthMsg(err.message || "Firebase sign-in failed.");
-      }
+      if (err.code !== "auth/user-not-found") return showAuthMsg(err.message || "Firebase sign-in failed.");
     }
   }
 
@@ -1193,10 +1151,7 @@ document.getElementById("form-status").onsubmit = (e) => {
   const req = state.requests.find(r => r.ticket === code);
   const box = document.getElementById("status-result");
   box.classList.remove("hidden");
-  if (!req) {
-    box.textContent = "Ticket not found.";
-    return;
-  }
+  if (!req) { box.textContent = "Ticket not found."; return; }
   const expiredNote = req.status === "Pending" && isExpired(req.createdAt) ? " (Expired)" : "";
   box.textContent = `${req.ticket} • ${req.type.toUpperCase()} • Status: ${req.status}${expiredNote}`;
 };
@@ -1250,27 +1205,18 @@ newUserRoleSelect.addEventListener("change", () => {
 createUserForm.onsubmit = async (e) => {
   e.preventDefault();
   const me = getCurrentUser();
-  if (!me || me.role !== "main-admin") {
-    return showCreateUserMsg("Only Main Admin can create accounts directly.");
-  }
+  if (!me || me.role !== "main-admin") return showCreateUserMsg("Only Main Admin can create accounts directly.");
 
   const username = document.getElementById("new-user-username").value.trim();
   const password = document.getElementById("new-user-password").value;
   const role = newUserRoleSelect.value === "admin" ? "admin" : "user";
   const forceChange = document.getElementById("new-user-force-pw").checked;
 
-  if (!/^[a-zA-Z0-9._-]{2,24}$/.test(username)) {
-    return showCreateUserMsg("Use 2-24 letters, numbers, dots, underscores, or hyphens.");
-  }
+  if (!/^[a-zA-Z0-9._-]{2,24}$/.test(username)) return showCreateUserMsg("Use 2-24 letters, numbers, dots, underscores, or hyphens.");
 
   await refreshUsersFromCloudOnce();
-  if (state.users.some(u => u.username.toLowerCase() === username.toLowerCase())) {
-    return showCreateUserMsg("Username already exists.");
-  }
-
-  if (role === "admin" && !canAddCoAdmin(state.users)) {
-    return showCreateUserMsg(`Admin cap reached! Max ${AUTH_RULES.MAX_ADMINS} admins allowed.`);
-  }
+  if (state.users.some(u => u.username.toLowerCase() === username.toLowerCase())) return showCreateUserMsg("Username already exists.");
+  if (role === "admin" && !canAddCoAdmin(state.users)) return showCreateUserMsg(`Admin cap reached! Max ${AUTH_RULES.MAX_ADMINS} admins allowed.`);
 
   const permissions = role === "admin"
     ? {
@@ -1294,7 +1240,6 @@ createUserForm.onsubmit = async (e) => {
   addLog(`Created ${role} account "${username}"`);
   saveState();
   await syncUsersToCloud();
-
   createUserForm.reset();
   newUserPermsBox.classList.add("hidden");
   showCreateUserMsg(`Created ${role === "admin" ? "Co-Admin" : "Normal User"} "${username}".`);
@@ -1452,10 +1397,7 @@ function renderAdminConsole() {
       u.permissions = defaultPermissions("user");
       addLog(`Demoted "${u.username}" to user`);
     } else {
-      if (!canAddCoAdmin(state.users)) {
-        alert(`Admin cap reached! Max ${AUTH_RULES.MAX_ADMINS} admins allowed.`);
-        return;
-      }
+      if (!canAddCoAdmin(state.users)) { alert(`Admin cap reached! Max ${AUTH_RULES.MAX_ADMINS} admins allowed.`); return; }
       u.role = "admin";
       u.permissions = defaultPermissions("admin");
       addLog(`Promoted "${u.username}" to co-admin`);
@@ -1517,22 +1459,15 @@ function renderAdminConsole() {
 }
 
 async function signInWithGoogleLyricNote() {
-  if (!ensureFirebaseInit() || !firebaseAuthInstance) {
-    throw new Error("Firebase Auth is not available.");
-  }
+  if (!ensureFirebaseInit() || !firebaseAuthInstance) throw new Error("Firebase Auth is not available.");
   const provider = new firebase.auth.GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
   try {
     await firebaseAuthInstance.signInWithPopup(provider);
   } catch (err) {
-    if (
-      err.code === "auth/popup-blocked" ||
-      err.code === "auth/operation-not-supported-in-this-environment"
-    ) {
+    if (err.code === "auth/popup-blocked" || err.code === "auth/operation-not-supported-in-this-environment") {
       await firebaseAuthInstance.signInWithRedirect(provider);
-    } else {
-      throw err;
-    }
+    } else throw err;
   }
 }
 
@@ -1559,7 +1494,6 @@ function injectGoogleSignInButton(modal) {
 
 function initFirebaseAuthBridge() {
   if (!ensureFirebaseInit() || !firebaseAuthInstance) return;
-
   firebaseAuthInstance.onAuthStateChanged(async (fbUser) => {
     if (!fbUser) {
       if (isSigningOutManually || state.sessionUser?.uid) {
@@ -1569,14 +1503,10 @@ function initFirebaseAuthBridge() {
       }
       return;
     }
-
     await refreshUsersFromCloudOnce();
     const email = fbUser.email || "";
     const username = fbUser.displayName || (email ? email.split("@")[0] : "user");
-    const matchedLocal = state.users.find(
-      u => u.username.toLowerCase() === username.toLowerCase()
-    );
-
+    const matchedLocal = state.users.find(u => u.username.toLowerCase() === username.toLowerCase());
     state.sessionUser = {
       uid: fbUser.uid,
       email,
@@ -1584,7 +1514,6 @@ function initFirebaseAuthBridge() {
       provider: fbUser.providerData?.[0]?.providerId || "firebase",
       role: matchedLocal?.role || "user"
     };
-
     if (firebaseDbInstance) {
       firebaseDbInstance.ref(`profiles/${fbUser.uid}`).set({
         username: state.sessionUser.username,
@@ -1592,10 +1521,14 @@ function initFirebaseAuthBridge() {
         updatedAt: Date.now()
       }).catch(() => {});
     }
-
     saveState();
     renderAll();
   });
+}
+
+function asArray(val) {
+  if (!val) return [];
+  return Array.isArray(val) ? val.filter(Boolean) : Object.values(val).filter(Boolean);
 }
 
 function initCloudLiveSync() {
@@ -1604,10 +1537,8 @@ function initCloudLiveSync() {
   firebaseDbInstance.ref("songs").on("value", (snap) => {
     const val = snap.val();
     if (!val) return;
-    const cloudSongs = (Array.isArray(val) ? val.filter(Boolean) : Object.values(val))
-      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const cloudSongs = asArray(val).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     if (!cloudSongs.length) return;
-
     state.songs = cloudSongs;
     saveState();
     renderRecentStrip();
@@ -1621,35 +1552,40 @@ function initCloudLiveSync() {
   firebaseDbInstance.ref("users").on("value", (snap) => {
     const val = snap.val();
     if (!val || typeof val !== "object") return;
-    state.users = Object.values(val);
+    state.users = asArray(val);
     saveState();
     renderAll();
+    if (!document.getElementById("modal-admin")?.classList.contains("hidden")) {
+      renderAdminConsole();
+    }
   });
 
   firebaseDbInstance.ref("requests").on("value", (snap) => {
     const val = snap.val();
-    if (!Array.isArray(val)) return;
-    state.requests = val;
+    if (!val) return;
+    state.requests = asArray(val);
     saveState();
     renderAll();
   });
 
   firebaseDbInstance.ref("suggestions").on("value", (snap) => {
     const val = snap.val();
-    if (!Array.isArray(val)) return;
-    state.suggestions = val;
+    if (!val) return;
+    state.suggestions = asArray(val);
     saveState();
     renderAll();
   });
-firebaseDbInstance.ref("logs").on("value", (snap) => {
+
+  firebaseDbInstance.ref("logs").on("value", (snap) => {
     const val = snap.val();
-    if (!Array.isArray(val)) return;
-    state.logs = val.slice(0, 80);
+    if (!val) return;
+    state.logs = asArray(val).slice(0, 80);
     saveState();
     if (!document.getElementById("modal-admin")?.classList.contains("hidden")) {
       renderAdminConsole();
     }
   });
+
   firebaseDbInstance.ref("announcement").on("value", (snap) => {
     const text = snap.val();
     if (typeof text === "string") {
