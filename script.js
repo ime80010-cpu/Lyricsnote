@@ -1,4 +1,4 @@
-const STORAGE_KEY = "lyricnote_state_v7";
+const STORAGE_KEY = "lyricnote_state_v8";
 const SONGS_DATA_URL = "./songs-data.json";
 
 const AUTH_RULES = {
@@ -14,7 +14,6 @@ const SHARE_CARD_THEMES = {
   vinyl: { bgTop: "#27272a", bgBottom: "#09090b", accent: "#f59e0b", sub: "#a1a1aa", text: "#fafafa" }
 };
 
-// Metadata & notes from backup (full lyrics load from ./songs-data.json or Import Backup)
 const DEFAULT_SONGS = [
   { id: "s_1798727695355", title: "Kesariya", artist: "Arijit Singh", lyrics: "", notes: {} },
   { id: "s_1798727606852", title: "Hawayein", artist: "Arijit Singh", lyrics: "", notes: {} },
@@ -65,6 +64,32 @@ const DEFAULT_SONGS = [
     }
   }
 ];
+
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyDNQWHkRb2nUsxOVA07v4EfREinSkqU4J0",
+  authDomain: "lyricsnote-762dc.firebaseapp.com",
+  databaseURL: "https://lyricsnote-762dc-default-rtdb.firebaseio.com",
+  projectId: "lyricsnote-762dc",
+  storageBucket: "lyricsnote-762dc.firebasestorage.app",
+  messagingSenderId: "759283079506",
+  appId: "1:759283079506:web:b99b3aa94f7d25eb6d428b"
+};
+
+let firebaseReady = false;
+let firebaseAuthInstance = null;
+let firebaseDbInstance = null;
+let isSigningOutManually = false;
+
+function ensureFirebaseInit() {
+  if (!window.firebase || !FIREBASE_CONFIG.databaseURL.startsWith("https://")) return false;
+  if (!firebase.apps.length) {
+    firebase.initializeApp(FIREBASE_CONFIG);
+  }
+  firebaseAuthInstance = firebase.auth ? firebase.auth() : null;
+  firebaseDbInstance = firebase.database ? firebase.database() : null;
+  firebaseReady = true;
+  return true;
+}
 
 async function hashPassword(str) {
   if (window.crypto?.subtle) {
@@ -273,6 +298,8 @@ async function initState() {
   await hydrateLyricsFromRepo();
   applyAppearance();
   renderAll();
+  initFirebaseAuthBridge();
+  initReadOnlyLiveSync();
 }
 
 function saveState() {
@@ -300,6 +327,22 @@ function applyAppearance() {
 
 function getCurrentUser() {
   if (!state.sessionUser) return null;
+
+  if (state.sessionUser.uid) {
+    const matchedLocal = state.users.find(
+      x => x.username.toLowerCase() === String(state.sessionUser.username || "").toLowerCase()
+    );
+    if (matchedLocal?.banned) return null;
+    return {
+      username: state.sessionUser.username || state.sessionUser.email || "user",
+      email: state.sessionUser.email || "",
+      uid: state.sessionUser.uid,
+      role: matchedLocal?.role || state.sessionUser.role || "user",
+      permissions: matchedLocal?.permissions || defaultPermissions(matchedLocal?.role || "user"),
+      banned: false
+    };
+  }
+
   const u = state.users.find(x => x.username === state.sessionUser.username) || null;
   if (u?.banned) return null;
   return u;
@@ -544,7 +587,13 @@ function openSong(id) {
   openModal("modal-song-view");
 }
 
-function openModal(id) { document.getElementById(id).classList.remove("hidden"); }
+function openModal(id) {
+  const modal = document.getElementById(id);
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  if (id === "modal-auth") injectGoogleSignInButton(modal);
+}
+
 function closeAllModals() {
   document.querySelectorAll(".modal").forEach(m => m.classList.add("hidden"));
   document.getElementById("note-popover").classList.add("hidden");
@@ -759,11 +808,16 @@ document.getElementById("form-profile-username")?.addEventListener("submit", (e)
   }
 
   const oldName = me.username;
-  me.username = nextName;
-  state.sessionUser = { username: nextName };
+  const localUser = state.users.find(u => u.username === oldName);
+  if (localUser) localUser.username = nextName;
+  state.sessionUser = { ...(state.sessionUser || {}), username: nextName };
   state.suggestions.forEach(s => { if (s.username === oldName) s.username = nextName; });
   state.requests.forEach(r => { if (r.username === oldName) r.username = nextName; });
   state.logs.forEach(l => { if (l.who === oldName) l.who = nextName; });
+
+  if (firebaseAuthInstance?.currentUser?.updateProfile) {
+    firebaseAuthInstance.currentUser.updateProfile({ displayName: nextName }).catch(() => {});
+  }
 
   addLog(`Renamed "${oldName}" -> "${nextName}"`);
   saveState();
@@ -862,12 +916,17 @@ document.getElementById("song-form").onsubmit = (e) => {
   renderAll();
 };
 
-document.getElementById("btn-auth").onclick = () => {
+document.getElementById("btn-auth").onclick = async () => {
   if (state.sessionUser) {
+    isSigningOutManually = true;
+    if (firebaseAuthInstance?.signOut) {
+      await firebaseAuthInstance.signOut().catch(() => {});
+    }
     state.sessionUser = null;
     saveState();
     clearLoginInputs();
     renderAll();
+    setTimeout(() => { isSigningOutManually = false; }, 300);
     return;
   }
   clearLoginInputs();
@@ -892,10 +951,42 @@ function showAuthMsg(text) {
   el.classList.remove("hidden");
 }
 
+function normalizeEmailInput(val) {
+  const v = (val || "").trim();
+  if (!v) return "";
+  return v.includes("@") ? v : `${v.toLowerCase()}@lyricnote.local`;
+}
+
 document.getElementById("form-login").onsubmit = async (e) => {
   e.preventDefault();
   const uname = document.getElementById("login-username").value.trim();
   const pw = document.getElementById("login-password").value;
+
+  // 1) Try Firebase Auth when Email/Password is entered
+  if (ensureFirebaseInit() && firebaseAuthInstance && uname.includes("@")) {
+    try {
+      const cred = await firebaseAuthInstance.signInWithEmailAndPassword(uname, pw);
+      const fbUser = cred.user;
+      state.sessionUser = {
+        uid: fbUser.uid,
+        email: fbUser.email || uname,
+        username: fbUser.displayName || uname.split("@")[0],
+        provider: "password",
+        role: "user"
+      };
+      saveState();
+      clearLoginInputs();
+      closeAllModals();
+      renderAll();
+      return;
+    } catch (err) {
+      if (err.code !== "auth/user-not-found") {
+        return showAuthMsg(err.message || "Firebase sign-in failed.");
+      }
+    }
+  }
+
+  // 2) Fallback to existing local admin/co-admin accounts
   const user = state.users.find(u => u.username.toLowerCase() === uname.toLowerCase());
   if (!user) return showAuthMsg("Invalid username or password.");
   if (user.banned) return showAuthMsg("This account is banned.");
@@ -905,7 +996,7 @@ document.getElementById("form-login").onsubmit = async (e) => {
   const hash = await hashPassword(pw);
   if (user.passwordHash !== hash) return showAuthMsg("Invalid username or password.");
 
-  state.sessionUser = { username: user.username };
+  state.sessionUser = { username: user.username, role: user.role };
   saveState();
   clearLoginInputs();
   closeAllModals();
@@ -925,9 +1016,12 @@ document.getElementById("form-force-pw").onsubmit = async (e) => {
   }
   const user = getCurrentUser();
   if (!user) return;
-  user.passwordHash = await hashPassword(p1);
-  user.mustChangePassword = false;
-  delete user.tempCreatedAt;
+  const localUser = state.users.find(u => u.username === user.username);
+  if (localUser) {
+    localUser.passwordHash = await hashPassword(p1);
+    localUser.mustChangePassword = false;
+    delete localUser.tempCreatedAt;
+  }
   saveState();
   e.target.reset();
   closeAllModals();
@@ -937,6 +1031,31 @@ document.getElementById("form-signup").onsubmit = async (e) => {
   e.preventDefault();
   const uname = document.getElementById("signup-username").value.trim();
   const pw = document.getElementById("signup-password").value;
+
+  if (ensureFirebaseInit() && firebaseAuthInstance && uname.includes("@")) {
+    try {
+      const cred = await firebaseAuthInstance.createUserWithEmailAndPassword(uname, pw);
+      const fbUser = cred.user;
+      const display = uname.split("@")[0];
+      await fbUser.updateProfile({ displayName: display }).catch(() => {});
+      state.sessionUser = {
+        uid: fbUser.uid,
+        email: fbUser.email || uname,
+        username: display,
+        provider: "password",
+        role: "user"
+      };
+      saveState();
+      renderAll();
+      showAuthMsg("Account created & signed in across devices!");
+      e.target.reset();
+      closeAllModals();
+      return;
+    } catch (err) {
+      return showAuthMsg(err.message || "Could not create account.");
+    }
+  }
+
   if (state.users.some(u => u.username.toLowerCase() === uname.toLowerCase())) {
     return showAuthMsg("That username is already taken.");
   }
@@ -958,9 +1077,21 @@ document.getElementById("form-signup").onsubmit = async (e) => {
   e.target.reset();
 };
 
-document.getElementById("form-forgot").onsubmit = (e) => {
+document.getElementById("form-forgot").onsubmit = async (e) => {
   e.preventDefault();
   const uname = document.getElementById("forgot-username").value.trim();
+
+  if (ensureFirebaseInit() && firebaseAuthInstance && uname.includes("@")) {
+    try {
+      await firebaseAuthInstance.sendPasswordResetEmail(uname);
+      showAuthMsg(`Password reset email sent to ${uname}.`);
+      e.target.reset();
+      return;
+    } catch (err) {
+      return showAuthMsg(err.message || "Could not send reset email.");
+    }
+  }
+
   const check = canSubmitAuthRequest(state.requests, uname, "reset");
   if (!check.ok) return showAuthMsg(check.msg);
 
@@ -1289,23 +1420,92 @@ function renderAdminConsole() {
     ? state.logs.map(l => `<div class="admin-card"><strong>${escapeHtml(l.who)}</strong> — ${escapeHtml(l.action)} <span class="muted small">(${escapeHtml(l.time)})</span></div>`).join("")
     : `<p class="muted">No activity logged yet.</p>`;
 }
-const FIREBASE_CONFIG = {
-  apiKey: "AIzaSyDNQWHkRb2nUsxOVA07v4EfREinSkqU4J0",
-  authDomain: "lyricsnote-762dc.firebaseapp.com",
-  databaseURL: "https://lyricsnote-762dc-default-rtdb.firebaseio.com",
-  projectId: "lyricsnote-762dc",
-  storageBucket: "lyricsnote-762dc.firebasestorage.app",
-  messagingSenderId: "759283079506",
-  appId: "1:759283079506:web:b99b3aa94f7d25eb6d428b"
-};
+
+async function signInWithGoogleLyricNote() {
+  if (!ensureFirebaseInit() || !firebaseAuthInstance) {
+    throw new Error("Firebase Auth is not available.");
+  }
+  const provider = new firebase.auth.GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+  try {
+    await firebaseAuthInstance.signInWithPopup(provider);
+  } catch (err) {
+    if (
+      err.code === "auth/popup-blocked" ||
+      err.code === "auth/operation-not-supported-in-this-environment"
+    ) {
+      await firebaseAuthInstance.signInWithRedirect(provider);
+    } else {
+      throw err;
+    }
+  }
+}
+
+function injectGoogleSignInButton(modal) {
+  if (!modal || modal.querySelector("#google-signin-btn")) return;
+  const form = modal.querySelector("#form-login") || modal.querySelector("form") || modal;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.id = "google-signin-btn";
+  btn.className = "btn-ghost";
+  btn.textContent = "Continue with Google";
+  btn.style.width = "100%";
+  btn.style.marginTop = "10px";
+  btn.onclick = async () => {
+    try {
+      await signInWithGoogleLyricNote();
+      closeAllModals();
+    } catch (err) {
+      showAuthMsg(err?.message || "Google sign-in failed.");
+    }
+  };
+  form.appendChild(btn);
+}
+
+function initFirebaseAuthBridge() {
+  if (!ensureFirebaseInit() || !firebaseAuthInstance) return;
+
+  firebaseAuthInstance.onAuthStateChanged(async (fbUser) => {
+    if (!fbUser) {
+      if (isSigningOutManually || state.sessionUser?.uid) {
+        state.sessionUser = null;
+        saveState();
+        renderAll();
+      }
+      return;
+    }
+
+    const email = fbUser.email || "";
+    const username = fbUser.displayName || (email ? email.split("@")[0] : "user");
+    const matchedLocal = state.users.find(
+      u => u.username.toLowerCase() === username.toLowerCase()
+    );
+
+    state.sessionUser = {
+      uid: fbUser.uid,
+      email,
+      username,
+      provider: fbUser.providerData?.[0]?.providerId || "firebase",
+      role: matchedLocal?.role || "user"
+    };
+
+    if (firebaseDbInstance) {
+      firebaseDbInstance.ref(`profiles/${fbUser.uid}`).set({
+        username,
+        email,
+        updatedAt: Date.now()
+      }).catch(() => {});
+    }
+
+    saveState();
+    renderAll();
+  });
+}
 
 function initReadOnlyLiveSync() {
-  if (!window.firebase || !FIREBASE_CONFIG.databaseURL.startsWith("https://")) return;
-  if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+  if (!ensureFirebaseInit() || !firebaseDbInstance) return;
 
-  const db = firebase.database();
-
-  db.ref("songs").on("value", (snap) => {
+  firebaseDbInstance.ref("songs").on("value", (snap) => {
     const val = snap.val();
     if (!val) return;
     const cloudSongs = Array.isArray(val) ? val.filter(Boolean) : Object.values(val);
@@ -1321,7 +1521,7 @@ function initReadOnlyLiveSync() {
     }
   });
 
-  db.ref("announcement").on("value", (snap) => {
+  firebaseDbInstance.ref("announcement").on("value", (snap) => {
     const text = snap.val();
     if (typeof text === "string") {
       state.announcement = text;
