@@ -91,6 +91,10 @@ function ensureFirebaseInit() {
   return true;
 }
 
+function userKey(username = "") {
+  return encodeURIComponent(String(username).trim().toLowerCase()).replace(/\./g, "%2E");
+}
+
 async function hashPassword(str) {
   if (window.crypto?.subtle) {
     const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
@@ -225,6 +229,64 @@ let lineSelectMode = false;
 let selectedLineIndices = [];
 let activeShareTheme = "midnight";
 
+function saveState() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+
+async function syncPathToCloud(path, value) {
+  if (!ensureFirebaseInit() || !firebaseDbInstance) return;
+  try {
+    await firebaseDbInstance.ref(path).set(value);
+  } catch (err) {
+    console.warn(`Cloud sync failed for ${path}:`, err?.message || err);
+  }
+}
+
+function syncSongsToCloud() {
+  const map = {};
+  state.songs.forEach((s, idx) => {
+    map[s.id] = { ...s, order: idx };
+  });
+  return syncPathToCloud("songs", map);
+}
+
+function syncUsersToCloud() {
+  const map = {};
+  state.users.forEach(u => {
+    map[userKey(u.username)] = u;
+  });
+  return syncPathToCloud("users", map);
+}
+
+function syncRequestsToCloud() {
+  return syncPathToCloud("requests", state.requests);
+}
+
+function syncSuggestionsToCloud() {
+  return syncPathToCloud("suggestions", state.suggestions);
+}
+
+function syncLogsToCloud() {
+  return syncPathToCloud("logs", state.logs.slice(0, 80));
+}
+
+async function refreshUsersFromCloudOnce() {
+  if (!ensureFirebaseInit() || !firebaseDbInstance) return;
+  const snap = await firebaseDbInstance.ref("users").once("value").catch(() => null);
+  const val = snap?.val();
+  if (val && typeof val === "object") {
+    state.users = Object.values(val);
+    saveState();
+  }
+}
+
+function addLog(action) {
+  const who = state.sessionUser ? state.sessionUser.username : "system";
+  state.logs.unshift({ time: new Date().toLocaleString(), who, action });
+  state.logs = state.logs.slice(0, 80);
+  syncLogsToCloud();
+}
+
 async function hydrateLyricsFromRepo() {
   try {
     const res = await fetch(SONGS_DATA_URL, { cache: "no-store" });
@@ -277,6 +339,8 @@ async function initState() {
   }
   state.suggestions ??= [];
   state.favorites ??= [];
+  state.requests ??= [];
+  state.logs ??= [];
   if (!Array.isArray(state.songs) || !state.songs.length) {
     state.songs = DEFAULT_SONGS;
   }
@@ -293,23 +357,14 @@ async function initState() {
       tempCreatedAt: Date.now()
     });
     saveState();
+    await syncUsersToCloud();
   }
 
   await hydrateLyricsFromRepo();
   applyAppearance();
   renderAll();
   initFirebaseAuthBridge();
-  initReadOnlyLiveSync();
-}
-
-function saveState() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-}
-
-function addLog(action) {
-  const who = state.sessionUser ? state.sessionUser.username : "system";
-  state.logs.unshift({ time: new Date().toLocaleString(), who, action });
-  state.logs = state.logs.slice(0, 80);
+  initCloudLiveSync();
 }
 
 function applyAppearance() {
@@ -328,24 +383,24 @@ function applyAppearance() {
 function getCurrentUser() {
   if (!state.sessionUser) return null;
 
+  const matchedLocal = state.users.find(
+    x => x.username.toLowerCase() === String(state.sessionUser.username || "").toLowerCase()
+  );
+  if (matchedLocal?.banned) return null;
+
   if (state.sessionUser.uid) {
-    const matchedLocal = state.users.find(
-      x => x.username.toLowerCase() === String(state.sessionUser.username || "").toLowerCase()
-    );
-    if (matchedLocal?.banned) return null;
+    const role = matchedLocal?.role || state.sessionUser.role || "user";
     return {
-      username: state.sessionUser.username || state.sessionUser.email || "user",
+      username: matchedLocal?.username || state.sessionUser.username || state.sessionUser.email || "user",
       email: state.sessionUser.email || "",
       uid: state.sessionUser.uid,
-      role: matchedLocal?.role || state.sessionUser.role || "user",
-      permissions: matchedLocal?.permissions || defaultPermissions(matchedLocal?.role || "user"),
+      role,
+      permissions: matchedLocal?.permissions || defaultPermissions(role),
       banned: false
     };
   }
 
-  const u = state.users.find(x => x.username === state.sessionUser.username) || null;
-  if (u?.banned) return null;
-  return u;
+  return matchedLocal || null;
 }
 
 function renderAll() {
@@ -482,6 +537,7 @@ function renderSongList() {
       state.songs.splice(to, 0, moved);
       addLog(`Reordered "${moved.title}"`);
       saveState();
+      syncSongsToCloud();
       renderSongList();
     });
   });
@@ -633,16 +689,23 @@ document.getElementById("input-import-json").onchange = (e) => {
   const file = e.target.files[0];
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = () => {
+  reader.onload = async () => {
     try {
       const parsed = JSON.parse(reader.result);
       state = { ...state, ...parsed, sessionUser: null };
       state.suggestions ??= [];
       state.favorites ??= [];
       saveState();
+      await Promise.all([
+        syncSongsToCloud(),
+        syncUsersToCloud(),
+        syncRequestsToCloud(),
+        syncSuggestionsToCloud(),
+        syncPathToCloud("announcement", state.announcement || "")
+      ]);
       applyAppearance();
       renderAll();
-      alert("Backup imported!");
+      alert("Backup imported & synced to cloud!");
     } catch {
       alert("Invalid backup file.");
     }
@@ -785,7 +848,7 @@ document.getElementById("btn-profile")?.addEventListener("click", () => {
   openModal("modal-profile");
 });
 
-document.getElementById("form-profile-username")?.addEventListener("submit", (e) => {
+document.getElementById("form-profile-username")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const me = getCurrentUser();
   if (!me) return;
@@ -803,6 +866,7 @@ document.getElementById("form-profile-username")?.addEventListener("submit", (e)
   if (nextName === me.username) {
     return showProfileMsg("Enter a different username.");
   }
+  await refreshUsersFromCloudOnce();
   if (state.users.some(u => u.username.toLowerCase() === nextName.toLowerCase())) {
     return showProfileMsg("That username is already taken.");
   }
@@ -821,6 +885,7 @@ document.getElementById("form-profile-username")?.addEventListener("submit", (e)
 
   addLog(`Renamed "${oldName}" -> "${nextName}"`);
   saveState();
+  await Promise.all([syncUsersToCloud(), syncSuggestionsToCloud(), syncRequestsToCloud()]);
   renderAll();
   closeAllModals();
   alert(`Username updated to ${nextName}.`);
@@ -839,7 +904,7 @@ document.getElementById("btn-suggest")?.addEventListener("click", () => {
   openModal("modal-suggest");
 });
 
-document.getElementById("form-suggest")?.addEventListener("submit", (e) => {
+document.getElementById("form-suggest")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const me = getCurrentUser();
   if (!me) return;
@@ -853,6 +918,7 @@ document.getElementById("form-suggest")?.addEventListener("submit", (e) => {
   });
   addLog(`Submitted ${document.getElementById("suggest-type").value} suggestion`);
   saveState();
+  await syncSuggestionsToCloud();
   renderAll();
   e.target.reset();
   closeAllModals();
@@ -879,18 +945,19 @@ document.getElementById("btn-edit-song").onclick = () => {
   openModal("modal-song-form");
 };
 
-document.getElementById("btn-delete-song").onclick = () => {
+document.getElementById("btn-delete-song").onclick = async () => {
   const song = state.songs.find(s => s.id === currentSongId);
   if (!song || !confirm(`Delete "${song.title}"?`)) return;
   state.songs = state.songs.filter(s => s.id !== currentSongId);
   state.favorites = state.favorites.filter(id => id !== currentSongId);
   addLog(`Deleted song "${song.title}"`);
   saveState();
+  await syncSongsToCloud();
   closeAllModals();
   renderAll();
 };
 
-document.getElementById("song-form").onsubmit = (e) => {
+document.getElementById("song-form").onsubmit = async (e) => {
   e.preventDefault();
   const id = document.getElementById("edit-song-id").value;
   const title = document.getElementById("input-song-title").value.trim();
@@ -912,6 +979,7 @@ document.getElementById("song-form").onsubmit = (e) => {
     addLog(`Added song "${title}"`);
   }
   saveState();
+  await syncSongsToCloud();
   closeAllModals();
   renderAll();
 };
@@ -951,28 +1019,24 @@ function showAuthMsg(text) {
   el.classList.remove("hidden");
 }
 
-function normalizeEmailInput(val) {
-  const v = (val || "").trim();
-  if (!v) return "";
-  return v.includes("@") ? v : `${v.toLowerCase()}@lyricnote.local`;
-}
-
 document.getElementById("form-login").onsubmit = async (e) => {
   e.preventDefault();
   const uname = document.getElementById("login-username").value.trim();
   const pw = document.getElementById("login-password").value;
 
-  // 1) Try Firebase Auth when Email/Password is entered
   if (ensureFirebaseInit() && firebaseAuthInstance && uname.includes("@")) {
     try {
       const cred = await firebaseAuthInstance.signInWithEmailAndPassword(uname, pw);
       const fbUser = cred.user;
+      await refreshUsersFromCloudOnce();
+      const display = fbUser.displayName || uname.split("@")[0];
+      const matched = state.users.find(u => u.username.toLowerCase() === display.toLowerCase());
       state.sessionUser = {
         uid: fbUser.uid,
         email: fbUser.email || uname,
-        username: fbUser.displayName || uname.split("@")[0],
+        username: matched?.username || display,
         provider: "password",
-        role: "user"
+        role: matched?.role || "user"
       };
       saveState();
       clearLoginInputs();
@@ -986,7 +1050,7 @@ document.getElementById("form-login").onsubmit = async (e) => {
     }
   }
 
-  // 2) Fallback to existing local admin/co-admin accounts
+  await refreshUsersFromCloudOnce();
   const user = state.users.find(u => u.username.toLowerCase() === uname.toLowerCase());
   if (!user) return showAuthMsg("Invalid username or password.");
   if (user.banned) return showAuthMsg("This account is banned.");
@@ -1023,6 +1087,7 @@ document.getElementById("form-force-pw").onsubmit = async (e) => {
     delete localUser.tempCreatedAt;
   }
   saveState();
+  await syncUsersToCloud();
   e.target.reset();
   closeAllModals();
 };
@@ -1056,6 +1121,7 @@ document.getElementById("form-signup").onsubmit = async (e) => {
     }
   }
 
+  await refreshUsersFromCloudOnce();
   if (state.users.some(u => u.username.toLowerCase() === uname.toLowerCase())) {
     return showAuthMsg("That username is already taken.");
   }
@@ -1072,6 +1138,7 @@ document.getElementById("form-signup").onsubmit = async (e) => {
     createdAt: Date.now()
   });
   saveState();
+  await syncRequestsToCloud();
   renderAll();
   showAuthMsg(`Request submitted! Track with code: ${ticket}`);
   e.target.reset();
@@ -1104,6 +1171,7 @@ document.getElementById("form-forgot").onsubmit = async (e) => {
     createdAt: Date.now()
   });
   saveState();
+  await syncRequestsToCloud();
   renderAll();
   showAuthMsg(`If that account exists, a reset request was sent. Ticket: ${ticket}`);
   e.target.reset();
@@ -1139,17 +1207,19 @@ document.querySelectorAll("[data-admin-tab]").forEach(btn => {
   };
 });
 
-document.getElementById("form-announcement").onsubmit = (e) => {
+document.getElementById("form-announcement").onsubmit = async (e) => {
   e.preventDefault();
   state.announcement = document.getElementById("input-announcement").value.trim();
   addLog("Updated pinned announcement");
   saveState();
+  await syncPathToCloud("announcement", state.announcement);
   renderAll();
   closeAllModals();
 };
-document.getElementById("btn-clear-announcement").onclick = () => {
+document.getElementById("btn-clear-announcement").onclick = async () => {
   state.announcement = "";
   saveState();
+  await syncPathToCloud("announcement", "");
   renderAll();
 };
 
@@ -1183,6 +1253,7 @@ createUserForm.onsubmit = async (e) => {
     return showCreateUserMsg("Use 2-24 letters, numbers, dots, underscores, or hyphens.");
   }
 
+  await refreshUsersFromCloudOnce();
   if (state.users.some(u => u.username.toLowerCase() === username.toLowerCase())) {
     return showCreateUserMsg("Username already exists.");
   }
@@ -1212,6 +1283,7 @@ createUserForm.onsubmit = async (e) => {
   state.users.push(newUser);
   addLog(`Created ${role} account "${username}"`);
   saveState();
+  await syncUsersToCloud();
 
   createUserForm.reset();
   newUserPermsBox.classList.add("hidden");
@@ -1277,16 +1349,18 @@ function renderAdminConsole() {
         addLog(`Reset password for "${req.username}"`);
       }
       saveState();
+      await Promise.all([syncUsersToCloud(), syncRequestsToCloud()]);
       renderAll();
       renderAdminConsole();
     });
 
-    inbox.querySelectorAll("[data-reject]").forEach(btn => btn.onclick = () => {
+    inbox.querySelectorAll("[data-reject]").forEach(btn => btn.onclick = async () => {
       const req = state.requests.find(x => x.ticket === btn.dataset.reject);
       if (!req) return;
       req.status = "Rejected";
       addLog(`Rejected ${req.type} for "${req.username}"`);
       saveState();
+      await syncRequestsToCloud();
       renderAll();
       renderAdminConsole();
     });
@@ -1308,14 +1382,20 @@ function renderAdminConsole() {
         `).join("")
       : `<p class="muted">No suggestions yet.</p>`;
 
-    sugEl.querySelectorAll("[data-sug-done]").forEach(b => b.onclick = () => {
+    sugEl.querySelectorAll("[data-sug-done]").forEach(b => b.onclick = async () => {
       const item = state.suggestions.find(x => x.id === b.dataset.sugDone);
       if (item) item.status = "Done";
-      saveState(); renderAll(); renderAdminConsole();
+      saveState();
+      await syncSuggestionsToCloud();
+      renderAll();
+      renderAdminConsole();
     });
-    sugEl.querySelectorAll("[data-sug-del]").forEach(b => b.onclick = () => {
+    sugEl.querySelectorAll("[data-sug-del]").forEach(b => b.onclick = async () => {
       state.suggestions = state.suggestions.filter(x => x.id !== b.dataset.sugDel);
-      saveState(); renderAll(); renderAdminConsole();
+      saveState();
+      await syncSuggestionsToCloud();
+      renderAll();
+      renderAdminConsole();
     });
   }
 
@@ -1354,7 +1434,7 @@ function renderAdminConsole() {
     </div>
   `).join("");
 
-  adminsListEl.querySelectorAll("[data-toggle-admin]").forEach(btn => btn.onclick = () => {
+  adminsListEl.querySelectorAll("[data-toggle-admin]").forEach(btn => btn.onclick = async () => {
     const u = state.users.find(x => x.username === btn.dataset.toggleAdmin);
     if (!u) return;
     if (u.role === "admin") {
@@ -1371,6 +1451,7 @@ function renderAdminConsole() {
       addLog(`Promoted "${u.username}" to co-admin`);
     }
     saveState();
+    await syncUsersToCloud();
     renderAll();
     renderAdminConsole();
   });
@@ -1384,36 +1465,40 @@ function renderAdminConsole() {
     u.tempCreatedAt = Date.now();
     addLog(`Reset password for "${u.username}"`);
     saveState();
+    await syncUsersToCloud();
     alert(`Temporary password for ${u.username}: ${tempPw} (expires in 24h)`);
   });
 
-  adminsListEl.querySelectorAll("[data-ban-user]").forEach(btn => btn.onclick = () => {
+  adminsListEl.querySelectorAll("[data-ban-user]").forEach(btn => btn.onclick = async () => {
     const u = state.users.find(x => x.username === btn.dataset.banUser);
     if (!u) return;
     u.banned = !u.banned;
     addLog(`${u.banned ? "Banned" : "Unbanned"} "${u.username}"`);
     saveState();
+    await syncUsersToCloud();
     renderAll();
     renderAdminConsole();
   });
 
-  adminsListEl.querySelectorAll("[data-del-user]").forEach(btn => btn.onclick = () => {
+  adminsListEl.querySelectorAll("[data-del-user]").forEach(btn => btn.onclick = async () => {
     const targetName = btn.dataset.delUser;
     if (!confirm(`Delete user "${targetName}"?`)) return;
     state.users = state.users.filter(x => x.username !== targetName);
     addLog(`Deleted user "${targetName}"`);
     saveState();
+    await syncUsersToCloud();
     renderAll();
     renderAdminConsole();
   });
 
-  adminsListEl.querySelectorAll("[data-perm]").forEach(cb => cb.onchange = () => {
+  adminsListEl.querySelectorAll("[data-perm]").forEach(cb => cb.onchange = async () => {
     const u = state.users.find(x => x.username === cb.dataset.user);
     if (!u) return;
     u.permissions = u.permissions || defaultPermissions("admin");
     u.permissions[cb.dataset.perm] = cb.checked;
     addLog(`Updated ${cb.dataset.perm} for "${u.username}" -> ${cb.checked}`);
     saveState();
+    await syncUsersToCloud();
   });
 
   logEl.innerHTML = state.logs.length
@@ -1475,6 +1560,7 @@ function initFirebaseAuthBridge() {
       return;
     }
 
+    await refreshUsersFromCloudOnce();
     const email = fbUser.email || "";
     const username = fbUser.displayName || (email ? email.split("@")[0] : "user");
     const matchedLocal = state.users.find(
@@ -1484,14 +1570,14 @@ function initFirebaseAuthBridge() {
     state.sessionUser = {
       uid: fbUser.uid,
       email,
-      username,
+      username: matchedLocal?.username || username,
       provider: fbUser.providerData?.[0]?.providerId || "firebase",
       role: matchedLocal?.role || "user"
     };
 
     if (firebaseDbInstance) {
       firebaseDbInstance.ref(`profiles/${fbUser.uid}`).set({
-        username,
+        username: state.sessionUser.username,
         email,
         updatedAt: Date.now()
       }).catch(() => {});
@@ -1502,13 +1588,14 @@ function initFirebaseAuthBridge() {
   });
 }
 
-function initReadOnlyLiveSync() {
+function initCloudLiveSync() {
   if (!ensureFirebaseInit() || !firebaseDbInstance) return;
 
   firebaseDbInstance.ref("songs").on("value", (snap) => {
     const val = snap.val();
     if (!val) return;
-    const cloudSongs = Array.isArray(val) ? val.filter(Boolean) : Object.values(val);
+    const cloudSongs = (Array.isArray(val) ? val.filter(Boolean) : Object.values(val))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     if (!cloudSongs.length) return;
 
     state.songs = cloudSongs;
@@ -1519,6 +1606,30 @@ function initReadOnlyLiveSync() {
       const active = state.songs.find(s => s.id === currentSongId);
       if (active) renderSongLyrics(active);
     }
+  });
+
+  firebaseDbInstance.ref("users").on("value", (snap) => {
+    const val = snap.val();
+    if (!val || typeof val !== "object") return;
+    state.users = Object.values(val);
+    saveState();
+    renderAll();
+  });
+
+  firebaseDbInstance.ref("requests").on("value", (snap) => {
+    const val = snap.val();
+    if (!Array.isArray(val)) return;
+    state.requests = val;
+    saveState();
+    renderAll();
+  });
+
+  firebaseDbInstance.ref("suggestions").on("value", (snap) => {
+    const val = snap.val();
+    if (!Array.isArray(val)) return;
+    state.suggestions = val;
+    saveState();
+    renderAll();
   });
 
   firebaseDbInstance.ref("announcement").on("value", (snap) => {
