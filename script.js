@@ -1,12 +1,11 @@
-const STORAGE_KEY = "lyricnote_state_v8";
+const STORAGE_KEY = "lyricnote_state_v9";
 const SONGS_DATA_URL = "./songs-data.json";
+const MAIN_ADMIN_EMAIL = "ime80010@gmail.com";
 
 const AUTH_RULES = {
   MAX_ADMINS: 3,
-  RESET_COOLDOWN_MS: 5 * 60 * 1000,
-  TEMP_PASSWORD_TTL_MS: 24 * 60 * 60 * 1000,
-  SIGNUP_RATE_WINDOW_MS: 60 * 60 * 1000,
-  SIGNUP_RATE_MAX: 3
+  APPEAL_COOLDOWN_MS: 24 * 60 * 60 * 1000,
+  MAX_APPEALS_PER_USER: 2
 };
 
 const SHARE_CARD_THEMES = {
@@ -77,7 +76,6 @@ const FIREBASE_CONFIG = {
   appId: "1:759283079506:web:b99b3aa94f7d25eb6d428b"
 };
 
-let firebaseReady = false;
 let firebaseAuthInstance = null;
 let firebaseDbInstance = null;
 let isSigningOutManually = false;
@@ -88,26 +86,7 @@ function ensureFirebaseInit() {
   if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
   firebaseAuthInstance = firebase.auth ? firebase.auth() : null;
   firebaseDbInstance = firebase.database ? firebase.database() : null;
-  firebaseReady = true;
   return true;
-}
-
-function userKey(username = "") {
-  return encodeURIComponent(String(username).trim().toLowerCase()).replace(/\./g, "%2E");
-}
-
-async function hashPassword(str) {
-  if (window.crypto?.subtle) {
-    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
-    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
-  }
-  console.warn("crypto.subtle unavailable — using insecure fallback hash. Serve over HTTPS.");
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return "fb_" + (h >>> 0).toString(16);
 }
 
 function defaultPermissions(role) {
@@ -126,110 +105,26 @@ function canAddCoAdmin(users) {
   return users.filter(u => (u.role === "main-admin" || u.role === "admin") && !u.banned).length < AUTH_RULES.MAX_ADMINS;
 }
 
-function isExpired(ts, ttl = AUTH_RULES.TEMP_PASSWORD_TTL_MS) {
-  return !ts || (Date.now() - ts) > ttl;
-}
-
-function canSubmitResetRequest(requests, username) {
-  const now = Date.now();
-  const norm = username.trim().toLowerCase();
-  const active = requests.find(r =>
-    r.username.toLowerCase() === norm && r.type === "reset" && r.status === "Pending" && !isExpired(r.createdAt)
-  );
-  if (active) return { ok: false, msg: "A reset request is already pending for this username." };
-  const last = [...requests]
-    .filter(r => r.username.toLowerCase() === norm && r.type === "reset")
-    .sort((a, b) => b.createdAt - a.createdAt)[0];
-  if (last && (now - last.createdAt) < AUTH_RULES.RESET_COOLDOWN_MS) {
-    const mins = Math.ceil((AUTH_RULES.RESET_COOLDOWN_MS - (now - last.createdAt)) / 60000);
-    return { ok: false, msg: `Please wait ${mins} min before sending another request.` };
-  }
-  return { ok: true };
-}
-
-function canSignupNow() {
-  try {
-    const key = "lyricnote_signup_times";
-    const times = JSON.parse(localStorage.getItem(key) || "[]");
-    const now = Date.now();
-    const recent = times.filter(t => (now - t) < AUTH_RULES.SIGNUP_RATE_WINDOW_MS);
-    if (recent.length >= AUTH_RULES.SIGNUP_RATE_MAX) return false;
-    recent.push(now);
-    localStorage.setItem(key, JSON.stringify(recent));
-    return true;
-  } catch {
-    return true;
-  }
-}
-
 function escapeHtml(s = "") {
   return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-function makeTicket() {
-  return "TKT-" + Math.floor(1000 + Math.random() * 9000);
-}
-
-function clearLoginInputs() {
-  const loginForm = document.getElementById("form-login");
-  loginForm?.reset();
-  const u = document.getElementById("login-username");
-  const p = document.getElementById("login-password");
-  if (u) u.value = "";
-  if (p) p.value = "";
-}
-
-function randomPassword(len = 10) {
-  const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  let out = "";
-  for (let i = 0; i < len; i++) out += chars[Math.floor(Math.random() * chars.length)];
-  return out;
+function asArray(val) {
+  if (!val) return [];
+  return Array.isArray(val) ? val.filter(Boolean) : Object.values(val).filter(Boolean);
 }
 
 let state = {
   songs: DEFAULT_SONGS,
-  users: [
-    {
-      username: "admin",
-      passwordHash: "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9",
-      role: "main-admin",
-      permissions: { manageSongs: true, manageApprovals: true, manageAdmins: true },
-      mustChangePassword: false
-    },
-    {
-      username: "Akash",
-      passwordHash: "a6eac1a0ae42d3e466b45dd4610e18decdb339b59bda075853ae0229fd4edc35",
-      role: "admin",
-      banned: false,
-      permissions: { manageSongs: false, manageApprovals: true, manageAdmins: false },
-      mustChangePassword: false
-    },
-    {
-      username: "Yuvraj",
-      passwordHash: "5b575afb206ccbfc1ba967adf989d6becda41dd64aa82efdd3b6a186bad396a6",
-      role: "admin",
-      banned: false,
-      permissions: { manageSongs: true, manageApprovals: true, manageAdmins: false },
-      mustChangePassword: false
-    }
-  ],
-  requests: [],
+  users: [],
+  deletedUsers: [],
+  bannedUids: [],
+  appeals: [],
+  appealCooldowns: {},
   suggestions: [],
   favorites: [],
-  logs: [
-    { time: "12/31/2026, 8:04:55 PM", who: "admin", action: 'Added song "Kesariya"' },
-    { time: "12/25/2026, 11:06:42 PM", who: "admin", action: 'Edited song "Filhall"' },
-    { time: "12/25/2026, 9:47:11 PM", who: "admin", action: 'Promoted "Yuvraj" to co-admin' },
-    { time: "12/25/2026, 9:47:07 PM", who: "admin", action: 'Promoted "Akash" to co-admin' }
-  ],
-  recentIds: [
-    "s_1798214532894",
-    "s_1798180577082",
-    "s_1798210939040",
-    "s_1798180454179",
-    "s_1798181593212",
-    "s_1798180663837"
-  ],
+  logs: [],
+  recentIds: [],
   announcement: "",
   theme: "dark",
   bgPreset: "default",
@@ -243,16 +138,15 @@ let dragSourceId = null;
 let lineSelectMode = false;
 let selectedLineIndices = [];
 let activeShareTheme = "midnight";
-
-// Filter + Sort (session-only)
 let activeFilters = { annotated: false, pinned: false, hasLyrics: false };
 let activeSort = "az";
+let pendingGoogleUser = null;
 
 function saveState() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (e) {
-    console.warn("saveState failed (quota/private mode):", e);
+    console.warn("saveState failed:", e);
   }
 }
 
@@ -270,26 +164,21 @@ function syncSongsToCloud() {
   state.songs.forEach((s, idx) => { map[s.id] = { ...s, order: idx }; });
   return syncPathToCloud("songs", map);
 }
-
 function syncUsersToCloud() {
   const map = {};
-  state.users.forEach(u => { map[userKey(u.username)] = u; });
+  state.users.forEach(u => { if (u.uid) map[u.uid] = u; });
   return syncPathToCloud("users", map);
 }
-
-function syncRequestsToCloud() { return syncPathToCloud("requests", state.requests); }
+function syncDeletedUsersToCloud() {
+  const map = {};
+  state.deletedUsers.forEach(u => { if (u.uid) map[u.uid] = u; });
+  return syncPathToCloud("deletedUsers", map);
+}
+function syncBannedUidsToCloud() { return syncPathToCloud("bannedUids", state.bannedUids); }
+function syncAppealsToCloud() { return syncPathToCloud("appeals", state.appeals); }
+function syncAppealCooldownsToCloud() { return syncPathToCloud("appealCooldowns", state.appealCooldowns); }
 function syncSuggestionsToCloud() { return syncPathToCloud("suggestions", state.suggestions); }
 function syncLogsToCloud() { return syncPathToCloud("logs", state.logs.slice(0, 80)); }
-
-async function refreshUsersFromCloudOnce() {
-  if (!ensureFirebaseInit() || !firebaseDbInstance) return;
-  const snap = await firebaseDbInstance.ref("users").once("value").catch(() => null);
-  const val = snap?.val();
-  if (val && typeof val === "object") {
-    state.users = Object.values(val);
-    saveState();
-  }
-}
 
 function addLog(action) {
   const who = state.sessionUser ? state.sessionUser.username : "system";
@@ -305,10 +194,8 @@ async function hydrateLyricsFromRepo() {
     const data = await res.json();
     const bundled = Array.isArray(data) ? data : data.songs;
     if (!Array.isArray(bundled) || !bundled.length) return;
-
     const byId = new Map(bundled.map(s => [s.id, s]));
     let changed = false;
-
     state.songs = state.songs.map(song => {
       const src = byId.get(song.id);
       if (!src) return song;
@@ -316,28 +203,14 @@ async function hydrateLyricsFromRepo() {
       const mergedNotes = Object.keys(song.notes || {}).length ? song.notes : (src.notes || {});
       const notesChanged = JSON.stringify(mergedNotes) !== JSON.stringify(song.notes || {});
       if (mergedLyrics !== (song.lyrics || "") || notesChanged) changed = true;
-      return {
-        ...song,
-        title: song.title || src.title,
-        artist: song.artist || src.artist,
-        lyrics: mergedLyrics,
-        notes: mergedNotes
-      };
+      return { ...song, title: song.title || src.title, artist: song.artist || src.artist, lyrics: mergedLyrics, notes: mergedNotes };
     });
-
     bundled.forEach(src => {
       if (src?.id && !state.songs.some(s => s.id === src.id)) {
-        state.songs.push({
-          id: src.id,
-          title: src.title || "Untitled",
-          artist: src.artist || "Unknown",
-          lyrics: src.lyrics || "",
-          notes: src.notes || {}
-        });
+        state.songs.push({ id: src.id, title: src.title || "Untitled", artist: src.artist || "Unknown", lyrics: src.lyrics || "", notes: src.notes || {} });
         changed = true;
       }
     });
-
     if (changed) saveState();
   } catch {}
 }
@@ -347,32 +220,24 @@ async function initState() {
   if (saved) {
     try { state = { ...state, ...JSON.parse(saved) }; } catch {}
   }
+  // Ensure new fields exist
+  state.users ??= [];
+  state.deletedUsers ??= [];
+  state.bannedUids ??= [];
+  state.appeals ??= [];
+  state.appealCooldowns ??= {};
   state.suggestions ??= [];
   state.favorites ??= [];
-  state.requests ??= [];
   state.logs ??= [];
+  state.recentIds ??= [];
   if (!Array.isArray(state.songs) || !state.songs.length) state.songs = DEFAULT_SONGS;
 
-  // Purane pending signup requests delete karo (Option C migration)
-  const beforeCount = state.requests.length;
-  state.requests = state.requests.filter(r => r.type !== "signup" || r.status !== "Pending");
-  if (state.requests.length !== beforeCount) saveState();
-
-  if (!state.users.length) {
-    const pw = randomPassword(10);
-    const hash = await hashPassword(pw);
-    state.users.push({
-      username: "admin",
-      passwordHash: hash,
-      role: "main-admin",
-      banned: false,
-      permissions: defaultPermissions("main-admin"),
-      mustChangePassword: true,
-      tempCreatedAt: Date.now()
-    });
+  // Migration: agar purane custom users hain (bina uid), unko delete karo
+  const hasOldUsers = state.users.some(u => !u.uid);
+  if (hasOldUsers) {
+    state.users = state.users.filter(u => u.uid);
     saveState();
     await syncUsersToCloud();
-    alert(`FIRST-TIME SETUP\n\nUsername: admin\nPassword: ${pw}\n\nSave this now — it will NOT be shown again. You will be forced to change it on first login.`);
   }
 
   await hydrateLyricsFromRepo();
@@ -396,22 +261,10 @@ function applyAppearance() {
 
 function getCurrentUser() {
   if (!state.sessionUser) return null;
-  const matchedLocal = state.users.find(
-    x => x.username.toLowerCase() === String(state.sessionUser.username || "").toLowerCase()
-  );
-  if (matchedLocal?.banned) return null;
-  if (state.sessionUser.uid) {
-    const role = matchedLocal?.role || state.sessionUser.role || "user";
-    return {
-      username: matchedLocal?.username || state.sessionUser.username || state.sessionUser.email || "user",
-      email: state.sessionUser.email || "",
-      uid: state.sessionUser.uid,
-      role,
-      permissions: matchedLocal?.permissions || defaultPermissions(role),
-      banned: false
-    };
-  }
-  return matchedLocal || null;
+  if (state.bannedUids.includes(state.sessionUser.uid)) return null;
+  const matched = state.users.find(u => u.uid === state.sessionUser.uid);
+  if (matched?.banned) return null;
+  return matched || { ...state.sessionUser, permissions: defaultPermissions(state.sessionUser.role || "user") };
 }
 
 function renderAll() {
@@ -425,9 +278,9 @@ function renderAll() {
   document.getElementById("btn-suggest")?.classList.toggle("hidden", !user);
   document.getElementById("btn-profile")?.classList.toggle("hidden", !user);
 
-  const pendingReset = state.requests.filter(r => r.type === "reset" && r.status === "Pending" && !isExpired(r.createdAt)).length;
+  const pendingAppeals = state.appeals.filter(a => a.status === "Pending").length;
   const unreadSuggestions = state.suggestions.filter(s => s.status === "Pending").length;
-  const totalBadge = pendingReset + unreadSuggestions;
+  const totalBadge = pendingAppeals + unreadSuggestions;
   const badge = document.getElementById("inbox-badge");
   badge.textContent = totalBadge;
   badge.classList.toggle("hidden", totalBadge === 0);
@@ -436,6 +289,11 @@ function renderAll() {
   if (sugBadge) {
     sugBadge.textContent = unreadSuggestions;
     sugBadge.classList.toggle("hidden", unreadSuggestions === 0);
+  }
+  const appealBadge = document.getElementById("appeal-badge");
+  if (appealBadge) {
+    appealBadge.textContent = pendingAppeals;
+    appealBadge.classList.toggle("hidden", pendingAppeals === 0);
   }
 
   const banner = document.getElementById("announcement-banner");
@@ -551,15 +409,9 @@ function renderSongList() {
   container.querySelectorAll(".song-row[data-id]").forEach(row => {
     row.addEventListener("click", (e) => {
       const artistEl = e.target.closest(".song-artist");
-      if (artistEl) {
-        e.stopPropagation();
-        activeArtistFilter = artistEl.dataset.artist;
-        renderAll();
-        return;
-      }
+      if (artistEl) { e.stopPropagation(); activeArtistFilter = artistEl.dataset.artist; renderAll(); return; }
       openSong(row.dataset.id);
     });
-
     row.draggable = canReorder;
     row.addEventListener("dragstart", () => { dragSourceId = row.dataset.id; row.classList.add("dragging"); });
     row.addEventListener("dragend", () => row.classList.remove("dragging"));
@@ -627,10 +479,7 @@ function renderSongLyrics(song) {
         if (selectedLineIndices.includes(idx)) {
           selectedLineIndices = selectedLineIndices.filter(i => i !== idx);
         } else {
-          if (selectedLineIndices.length >= 4) {
-            alert("You can select up to 4 lines for a share card.");
-            return;
-          }
+          if (selectedLineIndices.length >= 4) { alert("You can select up to 4 lines for a share card."); return; }
           selectedLineIndices.push(idx);
           selectedLineIndices.sort((a, b) => a - b);
         }
@@ -638,7 +487,6 @@ function renderSongLyrics(song) {
         renderSongLyrics(song);
         return;
       }
-
       if (rawLine) await navigator.clipboard?.writeText(rawLine).catch(() => {});
       const label = el.dataset.note ? `${el.dataset.note} • Copied line` : "Copied line";
       popover.textContent = label;
@@ -691,28 +539,22 @@ function closeAllModals() {
 
 document.querySelectorAll(".close-modal").forEach(btn => btn.onclick = closeAllModals);
 
-// Debounced search
 let searchTimer = null;
 document.getElementById("search-input").addEventListener("input", () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(renderSongList, 150);
 });
 
-// Filter chips
 document.querySelectorAll(".filter-chip").forEach(chip => {
   chip.onclick = () => {
     const f = chip.dataset.filter;
-    if (f === "all") {
-      activeFilters = { annotated: false, pinned: false, hasLyrics: false };
-    } else {
-      activeFilters[f] = !activeFilters[f];
-    }
+    if (f === "all") activeFilters = { annotated: false, pinned: false, hasLyrics: false };
+    else activeFilters[f] = !activeFilters[f];
     syncFilterChipsUI();
     renderSongList();
   };
 });
 
-// Sort dropdown
 document.getElementById("sort-select").onchange = (e) => {
   activeSort = e.target.value;
   renderSongList();
@@ -754,33 +596,20 @@ document.getElementById("input-import-json").onchange = (e) => {
     try {
       const parsed = JSON.parse(reader.result);
       state = { ...state, ...parsed, sessionUser: null };
-      state.suggestions ??= [];
-      state.favorites ??= [];
       saveState();
-      await Promise.all([
-        syncSongsToCloud(),
-        syncUsersToCloud(),
-        syncRequestsToCloud(),
-        syncSuggestionsToCloud(),
-        syncPathToCloud("announcement", state.announcement || "")
-      ]);
+      await Promise.all([syncSongsToCloud(), syncUsersToCloud(), syncSuggestionsToCloud(), syncPathToCloud("announcement", state.announcement || "")]);
       applyAppearance();
       renderAll();
       alert("Backup imported & synced to cloud!");
-    } catch {
-      alert("Invalid backup file.");
-    }
+    } catch { alert("Invalid backup file."); }
   };
   reader.readAsText(file);
 };
 
 document.getElementById("btn-pin-song")?.addEventListener("click", () => {
   if (!currentSongId) return;
-  if (state.favorites.includes(currentSongId)) {
-    state.favorites = state.favorites.filter(x => x !== currentSongId);
-  } else {
-    state.favorites.unshift(currentSongId);
-  }
+  if (state.favorites.includes(currentSongId)) state.favorites = state.favorites.filter(x => x !== currentSongId);
+  else state.favorites.unshift(currentSongId);
   saveState();
   openSong(currentSongId);
   renderSongList();
@@ -835,51 +664,29 @@ function openShareModalForCurrentSong() {
   if (!song) return;
   const payload = buildSharePayload(song);
   renderShareCardPreview(song, payload);
-
   document.querySelectorAll("[data-card-theme]").forEach(btn => {
-    btn.onclick = () => {
-      activeShareTheme = btn.dataset.cardTheme;
-      renderShareCardPreview(song, payload);
-    };
+    btn.onclick = () => { activeShareTheme = btn.dataset.cardTheme; renderShareCardPreview(song, payload); };
   });
-
   const dlBtn = document.getElementById("btn-download-share-png");
   if (dlBtn) {
     dlBtn.onclick = () => {
       const theme = SHARE_CARD_THEMES[activeShareTheme] || SHARE_CARD_THEMES.midnight;
       const canvas = document.createElement("canvas");
-      canvas.width = 960;
-      canvas.height = 960;
+      canvas.width = 960; canvas.height = 960;
       const ctx = canvas.getContext("2d");
       const grad = ctx.createLinearGradient(0, 0, 960, 960);
-      grad.addColorStop(0, theme.bgTop);
-      grad.addColorStop(1, theme.bgBottom);
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, 960, 960);
-      ctx.fillStyle = theme.accent;
-      ctx.fillRect(72, 140, 8, 680);
-      ctx.fillStyle = theme.text;
-      ctx.font = "700 46px sans-serif";
-      ctx.fillText(song.title, 116, 205);
-      ctx.fillStyle = theme.sub;
-      ctx.font = "400 28px sans-serif";
-      ctx.fillText(song.artist, 116, 255);
-      ctx.fillStyle = theme.text;
-      ctx.font = "600 32px sans-serif";
-      const quoteLines = payload.quote.split("\n").slice(0, 4);
-      quoteLines.forEach((ql, idx) => ctx.fillText(ql.slice(0, 46), 116, 370 + idx * 54));
-      if (payload.noteText) {
-        ctx.fillStyle = theme.sub;
-        ctx.font = "400 25px sans-serif";
-        ctx.fillText(payload.noteText.slice(0, 72), 116, 630);
-      }
-      ctx.fillStyle = theme.sub;
-      ctx.font = "600 20px sans-serif";
-      ctx.fillText(`LYRICNOTE • ${activeShareTheme.toUpperCase()}`, 116, 800);
+      grad.addColorStop(0, theme.bgTop); grad.addColorStop(1, theme.bgBottom);
+      ctx.fillStyle = grad; ctx.fillRect(0, 0, 960, 960);
+      ctx.fillStyle = theme.accent; ctx.fillRect(72, 140, 8, 680);
+      ctx.fillStyle = theme.text; ctx.font = "700 46px sans-serif"; ctx.fillText(song.title, 116, 205);
+      ctx.fillStyle = theme.sub; ctx.font = "400 28px sans-serif"; ctx.fillText(song.artist, 116, 255);
+      ctx.fillStyle = theme.text; ctx.font = "600 32px sans-serif";
+      payload.quote.split("\n").slice(0, 4).forEach((ql, idx) => ctx.fillText(ql.slice(0, 46), 116, 370 + idx * 54));
+      if (payload.noteText) { ctx.fillStyle = theme.sub; ctx.font = "400 25px sans-serif"; ctx.fillText(payload.noteText.slice(0, 72), 116, 630); }
+      ctx.fillStyle = theme.sub; ctx.font = "600 20px sans-serif"; ctx.fillText(`LYRICNOTE • ${activeShareTheme.toUpperCase()}`, 116, 800);
       const a = document.createElement("a");
       a.download = `${song.title.toLowerCase().replace(/\s+/g, "-")}-${activeShareTheme}-card.png`;
-      a.href = canvas.toDataURL("image/png");
-      a.click();
+      a.href = canvas.toDataURL("image/png"); a.click();
     };
   }
   openModal("modal-share");
@@ -894,8 +701,7 @@ document.getElementById("btn-profile")?.addEventListener("click", () => {
   document.getElementById("profile-current-username").textContent = me.username;
   document.getElementById("input-new-username").value = me.username;
   const msg = document.getElementById("profile-msg");
-  msg.classList.add("hidden");
-  msg.textContent = "";
+  msg.classList.add("hidden"); msg.textContent = "";
   openModal("modal-profile");
 });
 
@@ -906,30 +712,19 @@ document.getElementById("form-profile-username")?.addEventListener("submit", asy
   const nextName = document.getElementById("input-new-username").value.trim();
   const msg = document.getElementById("profile-msg");
   const showProfileMsg = (txt) => { msg.textContent = txt; msg.classList.remove("hidden"); };
-
   if (!/^[a-zA-Z0-9._-]{2,24}$/.test(nextName)) return showProfileMsg("Use 2-24 letters, numbers, dots, underscores, or hyphens.");
   if (nextName === me.username) return showProfileMsg("Enter a different username.");
-  await refreshUsersFromCloudOnce();
-  if (state.users.some(u => u.username.toLowerCase() === nextName.toLowerCase())) return showProfileMsg("That username is already taken.");
+  if (state.users.some(u => u.uid !== me.uid && u.username.toLowerCase() === nextName.toLowerCase())) return showProfileMsg("That username is already taken.");
 
-  const oldName = me.username;
-  const localUser = state.users.find(u => u.username === oldName);
+  const localUser = state.users.find(u => u.uid === me.uid);
   if (localUser) localUser.username = nextName;
-  state.sessionUser = { ...(state.sessionUser || {}), username: nextName };
-  state.suggestions.forEach(s => { if (s.username === oldName) s.username = nextName; });
-  state.requests.forEach(r => { if (r.username === oldName) r.username = nextName; });
-  state.logs.forEach(l => { if (l.who === oldName) l.who = nextName; });
-
+  state.sessionUser.username = nextName;
   if (firebaseAuthInstance?.currentUser?.updateProfile) {
-    firebaseAuthInstance.currentUser.updateProfile({ displayName: nextName }).catch(() => {});
+    await firebaseAuthInstance.currentUser.updateProfile({ displayName: nextName }).catch(() => {});
   }
-
-  addLog(`Renamed "${oldName}" -> "${nextName}"`);
+  addLog(`Renamed "${me.username}" -> "${nextName}"`);
   saveState();
-  await Promise.all([syncUsersToCloud(), syncSuggestionsToCloud(), syncRequestsToCloud()]);
-  if (firebaseDbInstance && me.uid) {
-    await firebaseDbInstance.ref(`profiles/${me.uid}`).update({ username: nextName, updatedAt: Date.now() }).catch(() => {});
-  }
+  await syncUsersToCloud();
   renderAll();
   closeAllModals();
   alert(`Username updated to ${nextName}.`);
@@ -1026,19 +821,19 @@ document.getElementById("song-form").onsubmit = async (e) => {
   renderAll();
 };
 
+// ===== AUTH =====
 document.getElementById("btn-auth").onclick = async () => {
   if (state.sessionUser) {
     isSigningOutManually = true;
     if (firebaseAuthInstance?.signOut) await firebaseAuthInstance.signOut().catch(() => {});
     state.sessionUser = null;
     saveState();
-    clearLoginInputs();
     renderAll();
     setTimeout(() => { isSigningOutManually = false; }, 300);
     return;
   }
-  clearLoginInputs();
   document.getElementById("auth-message").classList.add("hidden");
+  document.getElementById("auth-appeal-box").classList.add("hidden");
   openModal("modal-auth");
 };
 
@@ -1046,7 +841,7 @@ document.querySelectorAll("[data-auth-tab]").forEach(btn => {
   btn.onclick = () => {
     document.querySelectorAll("[data-auth-tab]").forEach(b => b.classList.remove("active"));
     btn.classList.add("active");
-    ["login", "signup", "forgot", "status"].forEach(t => {
+    ["login", "signup", "forgot"].forEach(t => {
       document.getElementById("form-" + t).classList.toggle("hidden", t !== btn.dataset.authTab);
     });
     document.getElementById("auth-message").classList.add("hidden");
@@ -1059,162 +854,352 @@ function showAuthMsg(text) {
   el.classList.remove("hidden");
 }
 
+function roleForEmail(email) {
+  return String(email || "").toLowerCase() === MAIN_ADMIN_EMAIL.toLowerCase() ? "main-admin" : "user";
+}
+
+async function ensureUserRecord(fbUser, username) {
+  if (!ensureFirebaseInit() || !firebaseDbInstance) return null;
+  const uid = fbUser.uid;
+  const email = fbUser.email || "";
+  const snap = await firebaseDbInstance.ref(`users/${uid}`).once("value").catch(() => null);
+  let record = snap?.val();
+  if (!record) {
+    record = {
+      uid,
+      email,
+      username: username || fbUser.displayName || email.split("@")[0] || "user",
+      role: roleForEmail(email),
+      banned: false,
+      permissions: defaultPermissions(roleForEmail(email)),
+      createdAt: Date.now()
+    };
+    await firebaseDbInstance.ref(`users/${uid}`).set(record).catch(() => {});
+    state.users.push(record);
+  } else {
+    record.email = email;
+    if (username && record.username !== username) {
+      record.username = username;
+      await firebaseDbInstance.ref(`users/${uid}`).update({ username }).catch(() => {});
+    }
+    if (roleForEmail(email) === "main-admin" && record.role !== "main-admin") {
+      record.role = "main-admin";
+      record.permissions = defaultPermissions("main-admin");
+      await firebaseDbInstance.ref(`users/${uid}`).update({ role: "main-admin", permissions: record.permissions }).catch(() => {});
+    }
+    if (!state.users.some(u => u.uid === uid)) state.users.push(record);
+  }
+  saveState();
+  return record;
+}
+
 document.getElementById("form-login").onsubmit = async (e) => {
   e.preventDefault();
-  const uname = document.getElementById("login-username").value.trim();
+  if (!ensureFirebaseInit() || !firebaseAuthInstance) return showAuthMsg("Firebase not initialized.");
+  const email = document.getElementById("login-email").value.trim();
   const pw = document.getElementById("login-password").value;
-
-  if (ensureFirebaseInit() && firebaseAuthInstance && uname.includes("@")) {
-    try {
-      const cred = await firebaseAuthInstance.signInWithEmailAndPassword(uname, pw);
-      const fbUser = cred.user;
-      await refreshUsersFromCloudOnce();
-      const display = fbUser.displayName || uname.split("@")[0];
-      const matched = state.users.find(u => u.username.toLowerCase() === display.toLowerCase());
-      state.sessionUser = {
-        uid: fbUser.uid,
-        email: fbUser.email || uname,
-        username: matched?.username || display,
-        provider: "password",
-        role: matched?.role || "user"
-      };
-      saveState();
-      clearLoginInputs();
-      closeAllModals();
-      renderAll();
-      return;
-    } catch (err) {
-      if (err.code !== "auth/user-not-found") return showAuthMsg(err.message || "Firebase sign-in failed.");
+  try {
+    const cred = await firebaseAuthInstance.signInWithEmailAndPassword(email, pw);
+    const fbUser = cred.user;
+    if (state.bannedUids.includes(fbUser.uid)) {
+      await firebaseAuthInstance.signOut();
+      document.getElementById("auth-appeal-box").classList.remove("hidden");
+      return showAuthMsg("This account is banned. You can submit an appeal below.");
     }
+    const record = await ensureUserRecord(fbUser);
+    if (record?.banned) {
+      await firebaseAuthInstance.signOut();
+      document.getElementById("auth-appeal-box").classList.remove("hidden");
+      return showAuthMsg("This account is banned. You can submit an appeal below.");
+    }
+    state.sessionUser = { uid: fbUser.uid, email, username: record?.username || email.split("@")[0], role: record?.role || "user" };
+    saveState();
+    e.target.reset();
+    closeAllModals();
+    renderAll();
+  } catch (err) {
+    showAuthMsg(err.message || "Sign-in failed.");
   }
-
-  await refreshUsersFromCloudOnce();
-  const user = state.users.find(u => u.username.toLowerCase() === uname.toLowerCase());
-  if (!user) return showAuthMsg("Invalid username or password.");
-  if (user.banned) return showAuthMsg("This account is banned.");
-  if (user.mustChangePassword && user.tempCreatedAt && isExpired(user.tempCreatedAt)) {
-    return showAuthMsg("Temporary password expired. Please submit a new Forgot Password request.");
-  }
-  const hash = await hashPassword(pw);
-  if (user.passwordHash !== hash) return showAuthMsg("Invalid username or password.");
-
-  state.sessionUser = { username: user.username, role: user.role };
-  saveState();
-  clearLoginInputs();
-  closeAllModals();
-  renderAll();
-  if (user.mustChangePassword) openModal("modal-force-pw");
 };
 
-document.getElementById("form-force-pw").onsubmit = async (e) => {
-  e.preventDefault();
-  const p1 = document.getElementById("new-pw-input").value;
-  const p2 = document.getElementById("confirm-pw-input").value;
-  if (p1 !== p2) {
-    const m = document.getElementById("force-pw-msg");
-    m.textContent = "Passwords do not match.";
-    m.classList.remove("hidden");
-    return;
-  }
-  const user = getCurrentUser();
-  if (!user) return;
-  const localUser = state.users.find(u => u.username === user.username);
-  if (localUser) {
-    localUser.passwordHash = await hashPassword(p1);
-    localUser.mustChangePassword = false;
-    delete localUser.tempCreatedAt;
-  }
-  saveState();
-  await syncUsersToCloud();
-  e.target.reset();
-  closeAllModals();
-};
-
-// ===== OPEN SIGNUP (Option C) =====
 document.getElementById("form-signup").onsubmit = async (e) => {
   e.preventDefault();
-  const uname = document.getElementById("signup-username").value.trim();
+  if (!ensureFirebaseInit() || !firebaseAuthInstance) return showAuthMsg("Firebase not initialized.");
+  const username = document.getElementById("signup-username").value.trim();
+  const email = document.getElementById("signup-email").value.trim();
   const pw = document.getElementById("signup-password").value;
-
-  if (!/^[a-zA-Z0-9._-]{2,24}$/.test(uname)) {
-    return showAuthMsg("Username: 2-24 letters, numbers, dots, underscores, or hyphens only.");
+  if (!/^[a-zA-Z0-9._-]{2,24}$/.test(username)) return showAuthMsg("Username: 2-24 letters, numbers, dots, underscores, or hyphens only.");
+  if (pw.length < 6) return showAuthMsg("Password must be at least 6 characters.");
+  try {
+    const cred = await firebaseAuthInstance.createUserWithEmailAndPassword(email, pw);
+    const fbUser = cred.user;
+    await fbUser.updateProfile({ displayName: username }).catch(() => {});
+    const record = await ensureUserRecord(fbUser, username);
+    state.sessionUser = { uid: fbUser.uid, email, username: record?.username || username, role: record?.role || "user" };
+    saveState();
+    e.target.reset();
+    closeAllModals();
+    renderAll();
+    showAuthMsg("Account created! You are now signed in.");
+  } catch (err) {
+    showAuthMsg(err.message || "Sign-up failed.");
   }
-  if (pw.length < 6) {
-    return showAuthMsg("Password must be at least 6 characters.");
-  }
-  if (!canSignupNow()) {
-    return showAuthMsg("Too many signups from this browser. Try again later.");
-  }
-
-  await refreshUsersFromCloudOnce();
-  if (state.users.some(u => u.username.toLowerCase() === uname.toLowerCase())) {
-    return showAuthMsg("That username is already taken.");
-  }
-
-  const newUser = {
-    username: uname,
-    passwordHash: await hashPassword(pw),
-    role: "user",
-    banned: false,
-    permissions: defaultPermissions("user"),
-    mustChangePassword: false,
-    createdAt: Date.now()
-  };
-  state.users.push(newUser);
-  state.sessionUser = { username: uname, role: "user" };
-  addLog(`New user signed up: "${uname}"`);
-  saveState();
-  await Promise.all([syncUsersToCloud(), syncLogsToCloud()]);
-  renderAll();
-  showAuthMsg("Account created! You are now signed in.");
-  e.target.reset();
-  setTimeout(() => closeAllModals(), 900);
 };
 
 document.getElementById("form-forgot").onsubmit = async (e) => {
   e.preventDefault();
-  const uname = document.getElementById("forgot-username").value.trim();
+  if (!ensureFirebaseInit() || !firebaseAuthInstance) return showAuthMsg("Firebase not initialized.");
+  const email = document.getElementById("forgot-email").value.trim();
+  try {
+    await firebaseAuthInstance.sendPasswordResetEmail(email);
+    showAuthMsg(`Password reset email sent to ${email}.`);
+    e.target.reset();
+  } catch (err) {
+    showAuthMsg(err.message || "Could not send reset email.");
+  }
+};
 
-  if (ensureFirebaseInit() && firebaseAuthInstance && uname.includes("@")) {
-    try {
-      await firebaseAuthInstance.sendPasswordResetEmail(uname);
-      showAuthMsg(`Password reset email sent to ${uname}.`);
-      e.target.reset();
-      return;
-    } catch (err) {
-      return showAuthMsg(err.message || "Could not send reset email.");
-    }
+// ===== GOOGLE =====
+async function signInWithGoogleLyricNote() {
+  if (!ensureFirebaseInit() || !firebaseAuthInstance) throw new Error("Firebase Auth is not available.");
+  const provider = new firebase.auth.GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+  try {
+    await firebaseAuthInstance.signInWithPopup(provider);
+  } catch (err) {
+    if (err.code === "auth/popup-blocked" || err.code === "auth/operation-not-supported-in-this-environment") {
+      await firebaseAuthInstance.signInWithRedirect(provider);
+    } else throw err;
+  }
+}
+
+function injectGoogleSignInButton(modal) {
+  if (!modal || modal.querySelector("#google-signin-btn")) return;
+  const form = modal.querySelector("#form-login") || modal;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.id = "google-signin-btn";
+  btn.className = "btn-ghost";
+  btn.textContent = "Continue with Google";
+  btn.style.width = "100%";
+  btn.style.marginTop = "10px";
+  btn.onclick = async () => {
+    try { await signInWithGoogleLyricNote(); }
+    catch (err) { showAuthMsg(err?.message || "Google sign-in failed."); }
+  };
+  form.appendChild(btn);
+}
+
+// ===== APPEAL =====
+document.getElementById("btn-open-appeal")?.addEventListener("click", () => {
+  document.getElementById("appeal-msg").classList.add("hidden");
+  document.getElementById("form-appeal").reset();
+  closeAllModals();
+  openModal("modal-appeal");
+});
+
+document.getElementById("form-appeal").onsubmit = async (e) => {
+  e.preventDefault();
+  const email = document.getElementById("appeal-email").value.trim().toLowerCase();
+  const reason = document.getElementById("appeal-reason").value.trim();
+  const msgEl = document.getElementById("appeal-msg");
+  const showMsg = (t) => { msgEl.textContent = t; msgEl.classList.remove("hidden"); };
+
+  const cooldownUntil = state.appealCooldowns[email] || 0;
+  if (Date.now() < cooldownUntil) {
+    const hrs = Math.ceil((cooldownUntil - Date.now()) / 3600000);
+    return showMsg(`Please wait ${hrs}h before appealing again.`);
+  }
+  const userAppeals = state.appeals.filter(a => a.email === email);
+  if (userAppeals.length >= AUTH_RULES.MAX_APPEALS_PER_USER) {
+    return showMsg("Maximum appeal limit (2) reached for this email.");
+  }
+  if (userAppeals.some(a => a.status === "Pending")) {
+    return showMsg("You already have a pending appeal.");
   }
 
-  const check = canSubmitResetRequest(state.requests, uname);
-  if (!check.ok) return showAuthMsg(check.msg);
-
-  const ticket = makeTicket();
-  state.requests.unshift({
-    ticket,
-    type: "reset",
-    username: uname,
+  state.appeals.unshift({
+    id: "ap_" + Date.now(),
+    email,
+    reason,
     status: "Pending",
     createdAt: Date.now()
   });
+  addLog(`Appeal submitted by ${email}`);
   saveState();
-  await syncRequestsToCloud();
+  await syncAppealsToCloud();
   renderAll();
-  showAuthMsg(`If that account exists, a reset request was sent. Ticket: ${ticket}`);
+  showMsg("Appeal submitted! Admin will review it soon.");
   e.target.reset();
 };
 
-document.getElementById("form-status").onsubmit = (e) => {
+// ===== FORCE PASSWORD (Google first-time) =====
+document.getElementById("form-force-pw").onsubmit = async (e) => {
   e.preventDefault();
-  const code = document.getElementById("status-ticket").value.trim().toUpperCase();
-  const req = state.requests.find(r => r.ticket === code && r.type === "reset");
-  const box = document.getElementById("status-result");
-  box.classList.remove("hidden");
-  if (!req) { box.textContent = "Ticket not found (only password reset tickets are tracked here)."; return; }
-  const expiredNote = req.status === "Pending" && isExpired(req.createdAt) ? " (Expired)" : "";
-  box.textContent = `${req.ticket} • RESET • Status: ${req.status}${expiredNote}`;
+  const uname = document.getElementById("force-username-input").value.trim();
+  const p1 = document.getElementById("new-pw-input").value;
+  const p2 = document.getElementById("confirm-pw-input").value;
+  const msg = document.getElementById("force-pw-msg");
+  const showMsg = (t) => { msg.textContent = t; msg.classList.remove("hidden"); };
+
+  if (!/^[a-zA-Z0-9._-]{2,24}$/.test(uname)) return showMsg("Username: 2-24 letters, numbers, dots, underscores, or hyphens only.");
+  if (p1 !== p2) return showMsg("Passwords do not match.");
+  if (p1.length < 6) return showMsg("Password must be at least 6 characters.");
+
+  const fbUser = firebaseAuthInstance?.currentUser;
+  if (!fbUser) return showMsg("No active session.");
+
+  try {
+    // Check if password provider already linked
+    const hasPassword = fbUser.providerData?.some(p => p.providerId === "password");
+    if (!hasPassword && fbUser.email) {
+      const cred = firebase.auth.EmailAuthProvider.credential(fbUser.email, p1);
+      await fbUser.linkWithCredential(cred);
+    } else if (hasPassword) {
+      await fbUser.updatePassword(p1);
+    }
+    await fbUser.updateProfile({ displayName: uname }).catch(() => {});
+    const record = await ensureUserRecord(fbUser, uname);
+    if (record) {
+      record.mustChangePassword = false;
+      delete record.tempCreatedAt;
+      await firebaseDbInstance.ref(`users/${fbUser.uid}`).update({ mustChangePassword: false }).catch(() => {});
+    }
+    state.sessionUser = { uid: fbUser.uid, email: fbUser.email, username: record?.username || uname, role: record?.role || "user" };
+    saveState();
+    e.target.reset();
+    closeAllModals();
+    renderAll();
+  } catch (err) {
+    showMsg(err.message || "Could not set password.");
+  }
 };
 
+// ===== AUTH STATE =====
+function initFirebaseAuthBridge() {
+  if (!ensureFirebaseInit() || !firebaseAuthInstance) return;
+  firebaseAuthInstance.onAuthStateChanged(async (fbUser) => {
+    if (!fbUser) {
+      if (isSigningOutManually || state.sessionUser?.uid) {
+        state.sessionUser = null;
+        saveState();
+        renderAll();
+      }
+      return;
+    }
+    if (state.bannedUids.includes(fbUser.uid)) {
+      await firebaseAuthInstance.signOut();
+      return;
+    }
+    const email = fbUser.email || "";
+    const username = fbUser.displayName || (email ? email.split("@")[0] : "user");
+    let record = await ensureUserRecord(fbUser, fbUser.displayName || undefined);
+    if (record?.banned) {
+      await firebaseAuthInstance.signOut();
+      document.getElementById("auth-appeal-box").classList.remove("hidden");
+      return;
+    }
+    // Check if password provider linked (Google first-time)
+    const hasPassword = fbUser.providerData?.some(p => p.providerId === "password");
+    if (!hasPassword) {
+      pendingGoogleUser = fbUser;
+      state.sessionUser = { uid: fbUser.uid, email, username: record?.username || username, role: record?.role || "user" };
+      saveState();
+      renderAll();
+      document.getElementById("force-username-input").value = record?.username || "";
+      document.getElementById("force-pw-msg").classList.add("hidden");
+      openModal("modal-force-pw");
+      return;
+    }
+    state.sessionUser = { uid: fbUser.uid, email, username: record?.username || username, role: record?.role || "user" };
+    saveState();
+    renderAll();
+  });
+}
+
+// ===== CLOUD LIVE SYNC =====
+function initCloudLiveSync() {
+  if (!ensureFirebaseInit() || !firebaseDbInstance) return;
+
+  firebaseDbInstance.ref("songs").on("value", (snap) => {
+    const val = snap.val();
+    if (!val) return;
+    const cloudSongs = asArray(val).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    if (!cloudSongs.length) return;
+    state.songs = cloudSongs;
+    saveState();
+    renderRecentStrip();
+    renderSongList();
+    if (currentSongId) {
+      const active = state.songs.find(s => s.id === currentSongId);
+      if (active) renderSongLyrics(active);
+    }
+  });
+
+  firebaseDbInstance.ref("users").on("value", (snap) => {
+    const val = snap.val();
+    if (!val) return;
+    state.users = asArray(val);
+    saveState();
+    renderAll();
+    if (!document.getElementById("modal-admin")?.classList.contains("hidden")) renderAdminConsole();
+  });
+
+  firebaseDbInstance.ref("deletedUsers").on("value", (snap) => {
+    const val = snap.val();
+    if (!val) return;
+    state.deletedUsers = asArray(val);
+    saveState();
+  });
+
+  firebaseDbInstance.ref("bannedUids").on("value", (snap) => {
+    const val = snap.val();
+    if (!val) return;
+    state.bannedUids = Array.isArray(val) ? val : Object.values(val);
+    saveState();
+  });
+
+  firebaseDbInstance.ref("appeals").on("value", (snap) => {
+    const val = snap.val();
+    if (!val) return;
+    state.appeals = asArray(val);
+    saveState();
+    renderAll();
+    if (!document.getElementById("modal-admin")?.classList.contains("hidden")) renderAdminConsole();
+  });
+
+  firebaseDbInstance.ref("appealCooldowns").on("value", (snap) => {
+    const val = snap.val();
+    if (val && typeof val === "object") { state.appealCooldowns = val; saveState(); }
+  });
+
+  firebaseDbInstance.ref("suggestions").on("value", (snap) => {
+    const val = snap.val();
+    if (!val) return;
+    state.suggestions = asArray(val);
+    saveState();
+    renderAll();
+  });
+
+  firebaseDbInstance.ref("logs").on("value", (snap) => {
+    const val = snap.val();
+    if (!val) return;
+    state.logs = asArray(val).slice(0, 80);
+    saveState();
+    if (!document.getElementById("modal-admin")?.classList.contains("hidden")) renderAdminConsole();
+  });
+
+  firebaseDbInstance.ref("announcement").on("value", (snap) => {
+    const text = snap.val();
+    if (typeof text === "string") {
+      state.announcement = text;
+      saveState();
+      renderAll();
+    }
+  });
+}
+
+// ===== ADMIN PANEL =====
 document.getElementById("btn-admin-panel").onclick = () => {
   renderAdminConsole();
   openModal("modal-admin");
@@ -1224,7 +1209,7 @@ document.querySelectorAll("[data-admin-tab]").forEach(btn => {
   btn.onclick = () => {
     document.querySelectorAll("[data-admin-tab]").forEach(b => b.classList.remove("active"));
     btn.classList.add("active");
-    ["inbox", "suggestions", "admins", "log", "notice"].forEach(t => {
+    ["appeals", "suggestions", "admins", "log", "notice"].forEach(t => {
       const el = document.getElementById("admin-tab-" + t);
       if (el) el.classList.toggle("hidden", t !== btn.dataset.adminTab);
     });
@@ -1247,127 +1232,71 @@ document.getElementById("btn-clear-announcement").onclick = async () => {
   renderAll();
 };
 
-const createUserForm = document.getElementById("form-create-user");
-const newUserRoleSelect = document.getElementById("new-user-role");
-const newUserPermsBox = document.getElementById("new-user-perms");
-
-function showCreateUserMsg(text) {
-  const el = document.getElementById("create-user-msg");
-  el.textContent = text;
-  el.classList.remove("hidden");
-}
-
-newUserRoleSelect.addEventListener("change", () => {
-  newUserPermsBox.classList.toggle("hidden", newUserRoleSelect.value !== "admin");
-});
-
-createUserForm.onsubmit = async (e) => {
-  e.preventDefault();
-  const me = getCurrentUser();
-  if (!me || me.role !== "main-admin") return showCreateUserMsg("Only Main Admin can create accounts directly.");
-
-  const username = document.getElementById("new-user-username").value.trim();
-  const password = document.getElementById("new-user-password").value;
-  const role = newUserRoleSelect.value === "admin" ? "admin" : "user";
-  const forceChange = document.getElementById("new-user-force-pw").checked;
-
-  if (!/^[a-zA-Z0-9._-]{2,24}$/.test(username)) return showCreateUserMsg("Use 2-24 letters, numbers, dots, underscores, or hyphens.");
-  if (password.length < 6) return showCreateUserMsg("Password must be at least 6 characters.");
-
-  await refreshUsersFromCloudOnce();
-  if (state.users.some(u => u.username.toLowerCase() === username.toLowerCase())) return showCreateUserMsg("Username already exists.");
-  if (role === "admin" && !canAddCoAdmin(state.users)) return showCreateUserMsg(`Admin cap reached! Max ${AUTH_RULES.MAX_ADMINS} admins allowed.`);
-
-  const permissions = role === "admin"
-    ? {
-        manageSongs: document.getElementById("new-perm-songs").checked,
-        manageApprovals: document.getElementById("new-perm-approvals").checked,
-        manageAdmins: false
-      }
-    : defaultPermissions("user");
-
-  const newUser = {
-    username,
-    passwordHash: await hashPassword(password),
-    role,
-    banned: false,
-    permissions,
-    mustChangePassword: forceChange
-  };
-  if (forceChange) newUser.tempCreatedAt = Date.now();
-
-  state.users.push(newUser);
-  addLog(`Created ${role} account "${username}"`);
-  saveState();
-  await syncUsersToCloud();
-  createUserForm.reset();
-  newUserPermsBox.classList.add("hidden");
-  showCreateUserMsg(`Created ${role === "admin" ? "Co-Admin" : "Normal User"} "${username}".`);
-  renderAll();
-  renderAdminConsole();
-};
-
 function renderAdminConsole() {
   const me = getCurrentUser();
-  const inbox = document.getElementById("admin-tab-inbox");
+  const appealsEl = document.getElementById("admin-tab-appeals");
   const sugEl = document.getElementById("admin-tab-suggestions");
   const adminsListEl = document.getElementById("admins-list");
   const logEl = document.getElementById("admin-tab-log");
 
-  const resetRequests = state.requests.filter(r => r.type === "reset");
+  // Appeals
+  if (appealsEl) {
+    appealsEl.innerHTML = state.appeals.length
+      ? state.appeals.map(a => `
+          <div class="admin-card">
+            <div class="admin-card-row">
+              <span><strong>${escapeHtml(a.email)}</strong> • <span class="muted">${escapeHtml(a.status)}</span></span>
+              <span class="muted small">${new Date(a.createdAt).toLocaleString()}</span>
+            </div>
+            <p style="margin-top:8px;">${escapeHtml(a.reason)}</p>
+            ${a.status === "Pending" ? `
+              <div class="form-actions" style="margin-top:8px;">
+                <button class="btn-primary" data-appeal-approve="${a.id}">Approve (Restore)</button>
+                <button class="btn-danger" data-appeal-reject="${a.id}">Reject</button>
+              </div>` : ""}
+          </div>
+        `).join("")
+      : `<p class="muted">No appeals yet.</p>`;
 
-  if (!hasPermission(me, "manageApprovals")) {
-    inbox.innerHTML = `<p class="muted">You do not have permission to manage approvals.</p>`;
-  } else if (!resetRequests.length) {
-    inbox.innerHTML = `<p class="muted">No password reset requests yet.</p>`;
-  } else {
-    inbox.innerHTML = resetRequests.map(r => {
-      const expired = r.status === "Pending" && isExpired(r.createdAt);
-      return `
-      <div class="admin-card">
-        <div class="admin-card-row">
-          <span><strong>${escapeHtml(r.username)}</strong> • RESET • <code>${r.ticket}</code></span>
-          <span class="muted">${expired ? "Expired" : r.status}</span>
-        </div>
-        ${r.status === "Pending" && !expired ? `
-          <div class="form-actions" style="margin-top:8px;">
-            <button class="btn-primary" data-approve="${r.ticket}">Reset Temp PW</button>
-            <button class="btn-danger" data-reject="${r.ticket}">Reject</button>
-          </div>` : ""}
-      </div>`;
-    }).join("");
-
-    inbox.querySelectorAll("[data-approve]").forEach(btn => btn.onclick = async () => {
-      const req = state.requests.find(x => x.ticket === btn.dataset.approve);
-      if (!req) return;
-      const u = state.users.find(x => x.username.toLowerCase() === req.username.toLowerCase());
-      if (u) {
-        const tempPw = "temp" + Math.floor(1000 + Math.random() * 9000);
-        u.passwordHash = await hashPassword(tempPw);
-        u.mustChangePassword = true;
-        u.tempCreatedAt = Date.now();
-        alert(`Temporary password for ${u.username}: ${tempPw} (expires in 24h)`);
+    appealsEl.querySelectorAll("[data-appeal-approve]").forEach(btn => btn.onclick = async () => {
+      const ap = state.appeals.find(x => x.id === btn.dataset.appealApprove);
+      if (!ap) return;
+      const restored = state.deletedUsers.find(u => (u.email || "").toLowerCase() === ap.email.toLowerCase());
+      if (restored) {
+        restored.banned = false;
+        state.users.push(restored);
+        state.deletedUsers = state.deletedUsers.filter(u => u.uid !== restored.uid);
+        state.bannedUids = state.bannedUids.filter(uid => uid !== restored.uid);
+        addLog(`Restored account for ${ap.email} via appeal`);
+      } else {
+        const u = state.users.find(x => (x.email || "").toLowerCase() === ap.email.toLowerCase());
+        if (u) {
+          u.banned = false;
+          state.bannedUids = state.bannedUids.filter(uid => uid !== u.uid);
+          addLog(`Unbanned ${ap.email} via appeal`);
+        }
       }
-      req.status = "Reset Done";
-      addLog(`Reset password for "${req.username}"`);
+      ap.status = "Approved";
       saveState();
-      await Promise.all([syncUsersToCloud(), syncRequestsToCloud()]);
+      await Promise.all([syncUsersToCloud(), syncDeletedUsersToCloud(), syncBannedUidsToCloud(), syncAppealsToCloud()]);
       renderAll();
       renderAdminConsole();
     });
 
-    inbox.querySelectorAll("[data-reject]").forEach(btn => btn.onclick = async () => {
-      const req = state.requests.find(x => x.ticket === btn.dataset.reject);
-      if (!req) return;
-      req.status = "Rejected";
-      addLog(`Rejected reset for "${req.username}"`);
+    appealsEl.querySelectorAll("[data-appeal-reject]").forEach(btn => btn.onclick = async () => {
+      const ap = state.appeals.find(x => x.id === btn.dataset.appealReject);
+      if (!ap) return;
+      ap.status = "Rejected";
+      state.appealCooldowns[ap.email.toLowerCase()] = Date.now() + AUTH_RULES.APPEAL_COOLDOWN_MS;
+      addLog(`Rejected appeal for ${ap.email}`);
       saveState();
-      await syncRequestsToCloud();
+      await Promise.all([syncAppealsToCloud(), syncAppealCooldownsToCloud()]);
       renderAll();
       renderAdminConsole();
     });
   }
 
+  // Suggestions
   if (sugEl) {
     sugEl.innerHTML = state.suggestions.length
       ? state.suggestions.map(s => `
@@ -1383,7 +1312,6 @@ function renderAdminConsole() {
           </div>
         `).join("")
       : `<p class="muted">No suggestions yet.</p>`;
-
     sugEl.querySelectorAll("[data-sug-done]").forEach(b => b.onclick = async () => {
       const item = state.suggestions.find(x => x.id === b.dataset.sugDone);
       if (item) item.status = "Done";
@@ -1401,246 +1329,105 @@ function renderAdminConsole() {
     });
   }
 
-  const adminCount = state.users.filter(u => (u.role === "main-admin" || u.role === "admin") && !u.banned).length;
+  // Admins list
   const isMainAdmin = me?.role === "main-admin";
-
-  createUserForm.classList.toggle("hidden", !isMainAdmin);
-  document.getElementById("admin-cap-label").textContent =
-    `Admins: ${adminCount} / ${AUTH_RULES.MAX_ADMINS} (1 Main + max 2 Co-Admins)`;
-
-  const roleOptionAdmin = newUserRoleSelect.querySelector('option[value="admin"]');
-  if (roleOptionAdmin) {
-    roleOptionAdmin.disabled = !canAddCoAdmin(state.users);
-    roleOptionAdmin.textContent = roleOptionAdmin.disabled ? "Co-Admin (Cap Reached)" : "Co-Admin";
-  }
-
-  adminsListEl.innerHTML = state.users.map(u => `
-    <div class="admin-card">
-      <div class="admin-card-row">
-        <span><strong>${escapeHtml(u.username)}</strong> <span class="muted">(${u.role})</span> ${u.banned ? `<span class="badge">BANNED</span>` : ""}</span>
-        ${isMainAdmin && u.role !== "main-admin" ? `
-          <div class="form-actions">
-            <button class="btn-ghost" data-toggle-admin="${escapeHtml(u.username)}">
-              ${u.role === "admin" ? "Demote to User" : "Make Co-Admin"}
-            </button>
-            <button class="btn-ghost" data-reset-user="${escapeHtml(u.username)}">Reset PW</button>
-            <button class="btn-ghost" data-ban-user="${escapeHtml(u.username)}">${u.banned ? "Unban" : "Ban"}</button>
-            <button class="btn-danger" data-del-user="${escapeHtml(u.username)}">Delete</button>
+  if (adminsListEl) {
+    adminsListEl.innerHTML = state.users.map(u => `
+      <div class="admin-card">
+        <div class="admin-card-row">
+          <span><strong>${escapeHtml(u.username || u.email || "user")}</strong> <span class="muted">(${u.role || "user"})</span> ${u.banned ? `<span class="badge">BANNED</span>` : ""}</span>
+          ${isMainAdmin && u.role !== "main-admin" ? `
+            <div class="form-actions">
+              <button class="btn-ghost" data-toggle-admin="${escapeHtml(u.uid)}">
+                ${u.role === "admin" ? "Demote to User" : "Make Co-Admin"}
+              </button>
+              <button class="btn-ghost" data-reset-user="${escapeHtml(u.uid)}">Reset PW</button>
+              <button class="btn-ghost" data-ban-user="${escapeHtml(u.uid)}">${u.banned ? "Unban" : "Ban"}</button>
+              <button class="btn-danger" data-del-user="${escapeHtml(u.uid)}">Delete</button>
+            </div>` : ""}
+        </div>
+        ${isMainAdmin && u.role === "admin" ? `
+          <div class="perm-toggles">
+            <label><input type="checkbox" data-perm="manageSongs" data-uid="${escapeHtml(u.uid)}" ${u.permissions?.manageSongs ? "checked" : ""}/> Songs/Notes</label>
+            <label><input type="checkbox" data-perm="manageApprovals" data-uid="${escapeHtml(u.uid)}" ${u.permissions?.manageApprovals ? "checked" : ""}/> User Approvals</label>
           </div>` : ""}
       </div>
-      ${isMainAdmin && u.role === "admin" ? `
-        <div class="perm-toggles">
-          <label><input type="checkbox" data-perm="manageSongs" data-user="${escapeHtml(u.username)}" ${u.permissions?.manageSongs ? "checked" : ""}/> Songs/Notes</label>
-          <label><input type="checkbox" data-perm="manageApprovals" data-user="${escapeHtml(u.username)}" ${u.permissions?.manageApprovals ? "checked" : ""}/> User Approvals</label>
-        </div>` : ""}
-    </div>
-  `).join("");
+    `).join("");
 
-  adminsListEl.querySelectorAll("[data-toggle-admin]").forEach(btn => btn.onclick = async () => {
-    const u = state.users.find(x => x.username === btn.dataset.toggleAdmin);
-    if (!u) return;
-    if (u.role === "admin") {
-      u.role = "user";
-      u.permissions = defaultPermissions("user");
-      addLog(`Demoted "${u.username}" to user`);
-    } else {
-      if (!canAddCoAdmin(state.users)) { alert(`Admin cap reached! Max ${AUTH_RULES.MAX_ADMINS} admins allowed.`); return; }
-      u.role = "admin";
-      u.permissions = defaultPermissions("admin");
-      addLog(`Promoted "${u.username}" to co-admin`);
-    }
-    saveState();
-    await syncUsersToCloud();
-    renderAll();
-    renderAdminConsole();
-  });
-
-  adminsListEl.querySelectorAll("[data-reset-user]").forEach(btn => btn.onclick = async () => {
-    const u = state.users.find(x => x.username === btn.dataset.resetUser);
-    if (!u) return;
-    const tempPw = "temp" + Math.floor(1000 + Math.random() * 9000);
-    u.passwordHash = await hashPassword(tempPw);
-    u.mustChangePassword = true;
-    u.tempCreatedAt = Date.now();
-    addLog(`Reset password for "${u.username}"`);
-    saveState();
-    await syncUsersToCloud();
-    alert(`Temporary password for ${u.username}: ${tempPw} (expires in 24h)`);
-  });
-
-  adminsListEl.querySelectorAll("[data-ban-user]").forEach(btn => btn.onclick = async () => {
-    const u = state.users.find(x => x.username === btn.dataset.banUser);
-    if (!u) return;
-    u.banned = !u.banned;
-    addLog(`${u.banned ? "Banned" : "Unbanned"} "${u.username}"`);
-    saveState();
-    await syncUsersToCloud();
-    renderAll();
-    renderAdminConsole();
-  });
-
-  adminsListEl.querySelectorAll("[data-del-user]").forEach(btn => btn.onclick = async () => {
-    const targetName = btn.dataset.delUser;
-    if (!confirm(`Delete user "${targetName}"?`)) return;
-    state.users = state.users.filter(x => x.username !== targetName);
-    addLog(`Deleted user "${targetName}"`);
-    saveState();
-    await syncUsersToCloud();
-    renderAll();
-    renderAdminConsole();
-  });
-
-  adminsListEl.querySelectorAll("[data-perm]").forEach(cb => cb.onchange = async () => {
-    const u = state.users.find(x => x.username === cb.dataset.user);
-    if (!u) return;
-    u.permissions = u.permissions || defaultPermissions("admin");
-    u.permissions[cb.dataset.perm] = cb.checked;
-    addLog(`Updated ${cb.dataset.perm} for "${u.username}" -> ${cb.checked}`);
-    saveState();
-    await syncUsersToCloud();
-  });
-
-  logEl.innerHTML = state.logs.length
-    ? state.logs.map(l => `<div class="admin-card"><strong>${escapeHtml(l.who)}</strong> — ${escapeHtml(l.action)} <span class="muted small">(${escapeHtml(l.time)})</span></div>`).join("")
-    : `<p class="muted">No activity logged yet.</p>`;
-}
-
-async function signInWithGoogleLyricNote() {
-  if (!ensureFirebaseInit() || !firebaseAuthInstance) throw new Error("Firebase Auth is not available.");
-  const provider = new firebase.auth.GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: "select_account" });
-  try {
-    await firebaseAuthInstance.signInWithPopup(provider);
-  } catch (err) {
-    if (err.code === "auth/popup-blocked" || err.code === "auth/operation-not-supported-in-this-environment") {
-      await firebaseAuthInstance.signInWithRedirect(provider);
-    } else throw err;
-  }
-}
-
-function injectGoogleSignInButton(modal) {
-  if (!modal || modal.querySelector("#google-signin-btn")) return;
-  const form = modal.querySelector("#form-login") || modal.querySelector("form") || modal;
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.id = "google-signin-btn";
-  btn.className = "btn-ghost";
-  btn.textContent = "Continue with Google";
-  btn.style.width = "100%";
-  btn.style.marginTop = "10px";
-  btn.onclick = async () => {
-    try {
-      await signInWithGoogleLyricNote();
-      closeAllModals();
-    } catch (err) {
-      showAuthMsg(err?.message || "Google sign-in failed.");
-    }
-  };
-  form.appendChild(btn);
-}
-
-function initFirebaseAuthBridge() {
-  if (!ensureFirebaseInit() || !firebaseAuthInstance) return;
-  firebaseAuthInstance.onAuthStateChanged(async (fbUser) => {
-    if (!fbUser) {
-      if (isSigningOutManually || state.sessionUser?.uid) {
-        state.sessionUser = null;
-        saveState();
-        renderAll();
+    adminsListEl.querySelectorAll("[data-toggle-admin]").forEach(btn => btn.onclick = async () => {
+      const u = state.users.find(x => x.uid === btn.dataset.toggleAdmin);
+      if (!u) return;
+      if (u.role === "admin") {
+        u.role = "user";
+        u.permissions = defaultPermissions("user");
+        addLog(`Demoted "${u.username}" to user`);
+      } else {
+        if (!canAddCoAdmin(state.users)) { alert(`Admin cap reached! Max ${AUTH_RULES.MAX_ADMINS} admins allowed.`); return; }
+        u.role = "admin";
+        u.permissions = defaultPermissions("admin");
+        addLog(`Promoted "${u.username}" to co-admin`);
       }
-      return;
-    }
-    await refreshUsersFromCloudOnce();
-    const email = fbUser.email || "";
-    const username = fbUser.displayName || (email ? email.split("@")[0] : "user");
-    const matchedLocal = state.users.find(u => u.username.toLowerCase() === username.toLowerCase());
-    state.sessionUser = {
-      uid: fbUser.uid,
-      email,
-      username: matchedLocal?.username || username,
-      provider: fbUser.providerData?.[0]?.providerId || "firebase",
-      role: matchedLocal?.role || "user"
-    };
-    if (firebaseDbInstance) {
-      firebaseDbInstance.ref(`profiles/${fbUser.uid}`).set({
-        username: state.sessionUser.username,
-        email,
-        updatedAt: Date.now()
-      }).catch(() => {});
-    }
-    saveState();
-    renderAll();
-  });
-}
-
-function asArray(val) {
-  if (!val) return [];
-  return Array.isArray(val) ? val.filter(Boolean) : Object.values(val).filter(Boolean);
-}
-
-function initCloudLiveSync() {
-  if (!ensureFirebaseInit() || !firebaseDbInstance) return;
-
-  firebaseDbInstance.ref("songs").on("value", (snap) => {
-    const val = snap.val();
-    if (!val) return;
-    const cloudSongs = asArray(val).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-    if (!cloudSongs.length) return;
-    state.songs = cloudSongs;
-    saveState();
-    renderRecentStrip();
-    renderSongList();
-    if (currentSongId) {
-      const active = state.songs.find(s => s.id === currentSongId);
-      if (active) renderSongLyrics(active);
-    }
-  });
-
-  firebaseDbInstance.ref("users").on("value", (snap) => {
-    const val = snap.val();
-    if (!val || typeof val !== "object") return;
-    state.users = asArray(val);
-    saveState();
-    renderAll();
-    if (!document.getElementById("modal-admin")?.classList.contains("hidden")) {
-      renderAdminConsole();
-    }
-  });
-
-  firebaseDbInstance.ref("requests").on("value", (snap) => {
-    const val = snap.val();
-    if (!val) return;
-    state.requests = asArray(val);
-    saveState();
-    renderAll();
-  });
-
-  firebaseDbInstance.ref("suggestions").on("value", (snap) => {
-    const val = snap.val();
-    if (!val) return;
-    state.suggestions = asArray(val);
-    saveState();
-    renderAll();
-  });
-
-  firebaseDbInstance.ref("logs").on("value", (snap) => {
-    const val = snap.val();
-    if (!val) return;
-    state.logs = asArray(val).slice(0, 80);
-    saveState();
-    if (!document.getElementById("modal-admin")?.classList.contains("hidden")) {
-      renderAdminConsole();
-    }
-  });
-
-  firebaseDbInstance.ref("announcement").on("value", (snap) => {
-    const text = snap.val();
-    if (typeof text === "string") {
-      state.announcement = text;
       saveState();
+      await syncUsersToCloud();
       renderAll();
-    }
-  });
+      renderAdminConsole();
+    });
+
+    adminsListEl.querySelectorAll("[data-reset-user]").forEach(btn => btn.onclick = async () => {
+      const u = state.users.find(x => x.uid === btn.dataset.resetUser);
+      if (!u || !u.email) return;
+      try {
+        await firebaseAuthInstance.sendPasswordResetEmail(u.email);
+        alert(`Password reset email sent to ${u.email}.`);
+        addLog(`Sent password reset email to "${u.username}"`);
+      } catch (err) {
+        alert("Could not send reset email: " + (err.message || err));
+      }
+    });
+
+    adminsListEl.querySelectorAll("[data-ban-user]").forEach(btn => btn.onclick = async () => {
+      const u = state.users.find(x => x.uid === btn.dataset.banUser);
+      if (!u) return;
+      u.banned = !u.banned;
+      if (u.banned) { if (!state.bannedUids.includes(u.uid)) state.bannedUids.push(u.uid); }
+      else state.bannedUids = state.bannedUids.filter(uid => uid !== u.uid);
+      addLog(`${u.banned ? "Banned" : "Unbanned"} "${u.username}"`);
+      saveState();
+      await Promise.all([syncUsersToCloud(), syncBannedUidsToCloud()]);
+      renderAll();
+      renderAdminConsole();
+    });
+
+    adminsListEl.querySelectorAll("[data-del-user]").forEach(btn => btn.onclick = async () => {
+      const uid = btn.dataset.delUser;
+      const u = state.users.find(x => x.uid === uid);
+      if (!u || !confirm(`Delete user "${u.username}"?`)) return;
+      state.deletedUsers.push({ ...u, deletedAt: Date.now() });
+      state.users = state.users.filter(x => x.uid !== uid);
+      if (!state.bannedUids.includes(uid)) state.bannedUids.push(uid);
+      addLog(`Deleted user "${u.username}" (backup saved)`);
+      saveState();
+      await Promise.all([syncUsersToCloud(), syncDeletedUsersToCloud(), syncBannedUidsToCloud()]);
+      renderAll();
+      renderAdminConsole();
+    });
+
+    adminsListEl.querySelectorAll("[data-perm]").forEach(cb => cb.onchange = async () => {
+      const u = state.users.find(x => x.uid === cb.dataset.uid);
+      if (!u) return;
+      u.permissions = u.permissions || defaultPermissions("admin");
+      u.permissions[cb.dataset.perm] = cb.checked;
+      addLog(`Updated ${cb.dataset.perm} for "${u.username}" -> ${cb.checked}`);
+      saveState();
+      await syncUsersToCloud();
+    });
+  }
+
+  if (logEl) {
+    logEl.innerHTML = state.logs.length
+      ? state.logs.map(l => `<div class="admin-card"><strong>${escapeHtml(l.who)}</strong> — ${escapeHtml(l.action)} <span class="muted small">(${escapeHtml(l.time)})</span></div>`).join("")
+      : `<p class="muted">No activity logged yet.</p>`;
+  }
 }
 
 initState();
