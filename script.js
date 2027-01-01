@@ -220,7 +220,6 @@ async function initState() {
   if (saved) {
     try { state = { ...state, ...JSON.parse(saved) }; } catch {}
   }
-  // Ensure new fields exist
   state.users ??= [];
   state.deletedUsers ??= [];
   state.bannedUids ??= [];
@@ -232,7 +231,7 @@ async function initState() {
   state.recentIds ??= [];
   if (!Array.isArray(state.songs) || !state.songs.length) state.songs = DEFAULT_SONGS;
 
-  // Migration: agar purane custom users hain (bina uid), unko delete karo
+  // Purane custom users (bina uid) delete karo
   const hasOldUsers = state.users.some(u => !u.uid);
   if (hasOldUsers) {
     state.users = state.users.filter(u => u.uid);
@@ -714,7 +713,9 @@ document.getElementById("form-profile-username")?.addEventListener("submit", asy
   const showProfileMsg = (txt) => { msg.textContent = txt; msg.classList.remove("hidden"); };
   if (!/^[a-zA-Z0-9._-]{2,24}$/.test(nextName)) return showProfileMsg("Use 2-24 letters, numbers, dots, underscores, or hyphens.");
   if (nextName === me.username) return showProfileMsg("Enter a different username.");
-  if (state.users.some(u => u.uid !== me.uid && u.username.toLowerCase() === nextName.toLowerCase())) return showProfileMsg("That username is already taken.");
+  if (state.users.some(u => u.uid !== me.uid && (u.username || "").toLowerCase() === nextName.toLowerCase())) {
+    return showProfileMsg("That username is already taken.");
+  }
 
   const localUser = state.users.find(u => u.uid === me.uid);
   if (localUser) localUser.username = nextName;
@@ -893,26 +894,54 @@ async function ensureUserRecord(fbUser, username) {
   return record;
 }
 
+// ===== LOGIN (Email OR Username) =====
 document.getElementById("form-login").onsubmit = async (e) => {
   e.preventDefault();
   if (!ensureFirebaseInit() || !firebaseAuthInstance) return showAuthMsg("Firebase not initialized.");
-  const email = document.getElementById("login-email").value.trim();
+
+  const identifier = document.getElementById("login-email").value.trim();
   const pw = document.getElementById("login-password").value;
+  let emailToUse = identifier;
+
+  // Agar '@' nahi hai, to username samjho aur email dhoondo
+  if (!identifier.includes("@")) {
+    if (firebaseDbInstance) {
+      const snap = await firebaseDbInstance.ref("users").once("value").catch(() => null);
+      const val = snap?.val();
+      if (val) state.users = asArray(val);
+    }
+    const matched = state.users.find(
+      u => (u.username || "").toLowerCase() === identifier.toLowerCase()
+    );
+    if (!matched || !matched.email) {
+      return showAuthMsg("Username not found. Try entering your email instead.");
+    }
+    emailToUse = matched.email;
+  }
+
   try {
-    const cred = await firebaseAuthInstance.signInWithEmailAndPassword(email, pw);
+    const cred = await firebaseAuthInstance.signInWithEmailAndPassword(emailToUse, pw);
     const fbUser = cred.user;
+
     if (state.bannedUids.includes(fbUser.uid)) {
       await firebaseAuthInstance.signOut();
       document.getElementById("auth-appeal-box").classList.remove("hidden");
       return showAuthMsg("This account is banned. You can submit an appeal below.");
     }
+
     const record = await ensureUserRecord(fbUser);
     if (record?.banned) {
       await firebaseAuthInstance.signOut();
       document.getElementById("auth-appeal-box").classList.remove("hidden");
       return showAuthMsg("This account is banned. You can submit an appeal below.");
     }
-    state.sessionUser = { uid: fbUser.uid, email, username: record?.username || email.split("@")[0], role: record?.role || "user" };
+
+    state.sessionUser = {
+      uid: fbUser.uid,
+      email: fbUser.email || emailToUse,
+      username: record?.username || (fbUser.email || emailToUse).split("@")[0],
+      role: record?.role || "user"
+    };
     saveState();
     e.target.reset();
     closeAllModals();
@@ -922,20 +951,43 @@ document.getElementById("form-login").onsubmit = async (e) => {
   }
 };
 
+// ===== SIGN UP =====
 document.getElementById("form-signup").onsubmit = async (e) => {
   e.preventDefault();
   if (!ensureFirebaseInit() || !firebaseAuthInstance) return showAuthMsg("Firebase not initialized.");
+
   const username = document.getElementById("signup-username").value.trim();
   const email = document.getElementById("signup-email").value.trim();
   const pw = document.getElementById("signup-password").value;
-  if (!/^[a-zA-Z0-9._-]{2,24}$/.test(username)) return showAuthMsg("Username: 2-24 letters, numbers, dots, underscores, or hyphens only.");
-  if (pw.length < 6) return showAuthMsg("Password must be at least 6 characters.");
+
+  if (!/^[a-zA-Z0-9._-]{2,24}$/.test(username)) {
+    return showAuthMsg("Username: 2-24 letters, numbers, dots, underscores, or hyphens only.");
+  }
+  if (pw.length < 6) {
+    return showAuthMsg("Password must be at least 6 characters.");
+  }
+
+  // Username uniqueness check from cloud
+  if (firebaseDbInstance) {
+    const snap = await firebaseDbInstance.ref("users").once("value").catch(() => null);
+    const val = snap?.val();
+    if (val) state.users = asArray(val);
+  }
+  if (state.users.some(u => (u.username || "").toLowerCase() === username.toLowerCase())) {
+    return showAuthMsg("That username is already taken.");
+  }
+
   try {
     const cred = await firebaseAuthInstance.createUserWithEmailAndPassword(email, pw);
     const fbUser = cred.user;
     await fbUser.updateProfile({ displayName: username }).catch(() => {});
     const record = await ensureUserRecord(fbUser, username);
-    state.sessionUser = { uid: fbUser.uid, email, username: record?.username || username, role: record?.role || "user" };
+    state.sessionUser = {
+      uid: fbUser.uid,
+      email,
+      username: record?.username || username,
+      role: record?.role || "user"
+    };
     saveState();
     e.target.reset();
     closeAllModals();
@@ -1050,7 +1102,6 @@ document.getElementById("form-force-pw").onsubmit = async (e) => {
   if (!fbUser) return showMsg("No active session.");
 
   try {
-    // Check if password provider already linked
     const hasPassword = fbUser.providerData?.some(p => p.providerId === "password");
     if (!hasPassword && fbUser.email) {
       const cred = firebase.auth.EmailAuthProvider.credential(fbUser.email, p1);
@@ -1099,7 +1150,6 @@ function initFirebaseAuthBridge() {
       document.getElementById("auth-appeal-box").classList.remove("hidden");
       return;
     }
-    // Check if password provider linked (Google first-time)
     const hasPassword = fbUser.providerData?.some(p => p.providerId === "password");
     if (!hasPassword) {
       pendingGoogleUser = fbUser;
