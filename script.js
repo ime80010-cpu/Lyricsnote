@@ -1641,7 +1641,15 @@ function initCloudLiveSync() {
     saveState();
     renderAll();
   });
-
+firebaseDbInstance.ref("logs").on("value", (snap) => {
+    const val = snap.val();
+    if (!Array.isArray(val)) return;
+    state.logs = val.slice(0, 80);
+    saveState();
+    if (!document.getElementById("modal-admin")?.classList.contains("hidden")) {
+      renderAdminConsole();
+    }
+  });
   firebaseDbInstance.ref("announcement").on("value", (snap) => {
     const text = snap.val();
     if (typeof text === "string") {
