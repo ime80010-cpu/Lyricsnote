@@ -185,7 +185,10 @@ button, .file-label {
   text-transform: uppercase;
   color: var(--muted);
 }
-
+.song-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 /* Grouped Glass Frame */
 .song-list-frame {
   background: var(--glass-bg);
