@@ -4,7 +4,9 @@ const SONGS_DATA_URL = "./songs-data.json";
 const AUTH_RULES = {
   MAX_ADMINS: 3,
   RESET_COOLDOWN_MS: 5 * 60 * 1000,
-  TEMP_PASSWORD_TTL_MS: 24 * 60 * 60 * 1000
+  TEMP_PASSWORD_TTL_MS: 24 * 60 * 60 * 1000,
+  SIGNUP_RATE_WINDOW_MS: 60 * 60 * 1000,
+  SIGNUP_RATE_MAX: 3
 };
 
 const SHARE_CARD_THEMES = {
@@ -128,21 +130,36 @@ function isExpired(ts, ttl = AUTH_RULES.TEMP_PASSWORD_TTL_MS) {
   return !ts || (Date.now() - ts) > ttl;
 }
 
-function canSubmitAuthRequest(requests, username, type) {
+function canSubmitResetRequest(requests, username) {
   const now = Date.now();
   const norm = username.trim().toLowerCase();
   const active = requests.find(r =>
-    r.username.toLowerCase() === norm && r.type === type && r.status === "Pending" && !isExpired(r.createdAt)
+    r.username.toLowerCase() === norm && r.type === "reset" && r.status === "Pending" && !isExpired(r.createdAt)
   );
-  if (active) return { ok: false, msg: "A request is already pending for this username." };
+  if (active) return { ok: false, msg: "A reset request is already pending for this username." };
   const last = [...requests]
-    .filter(r => r.username.toLowerCase() === norm && r.type === type)
+    .filter(r => r.username.toLowerCase() === norm && r.type === "reset")
     .sort((a, b) => b.createdAt - a.createdAt)[0];
   if (last && (now - last.createdAt) < AUTH_RULES.RESET_COOLDOWN_MS) {
     const mins = Math.ceil((AUTH_RULES.RESET_COOLDOWN_MS - (now - last.createdAt)) / 60000);
     return { ok: false, msg: `Please wait ${mins} min before sending another request.` };
   }
   return { ok: true };
+}
+
+function canSignupNow() {
+  try {
+    const key = "lyricnote_signup_times";
+    const times = JSON.parse(localStorage.getItem(key) || "[]");
+    const now = Date.now();
+    const recent = times.filter(t => (now - t) < AUTH_RULES.SIGNUP_RATE_WINDOW_MS);
+    if (recent.length >= AUTH_RULES.SIGNUP_RATE_MAX) return false;
+    recent.push(now);
+    localStorage.setItem(key, JSON.stringify(recent));
+    return true;
+  } catch {
+    return true;
+  }
 }
 
 function escapeHtml(s = "") {
@@ -196,10 +213,7 @@ let state = {
       mustChangePassword: false
     }
   ],
-  requests: [
-    { ticket: "TKT-5003", type: "signup", username: "Yuvraj", status: "Approved", createdAt: 1798215394608 },
-    { ticket: "TKT-9850", type: "reset", username: "Akash", status: "Reset Done", createdAt: 1798215213957 }
-  ],
+  requests: [],
   suggestions: [],
   favorites: [],
   logs: [
@@ -229,6 +243,10 @@ let dragSourceId = null;
 let lineSelectMode = false;
 let selectedLineIndices = [];
 let activeShareTheme = "midnight";
+
+// Filter + Sort (session-only)
+let activeFilters = { annotated: false, pinned: false, hasLyrics: false };
+let activeSort = "az";
 
 function saveState() {
   try {
@@ -335,6 +353,11 @@ async function initState() {
   state.logs ??= [];
   if (!Array.isArray(state.songs) || !state.songs.length) state.songs = DEFAULT_SONGS;
 
+  // Purane pending signup requests delete karo (Option C migration)
+  const beforeCount = state.requests.length;
+  state.requests = state.requests.filter(r => r.type !== "signup" || r.status !== "Pending");
+  if (state.requests.length !== beforeCount) saveState();
+
   if (!state.users.length) {
     const pw = randomPassword(10);
     const hash = await hashPassword(pw);
@@ -402,9 +425,9 @@ function renderAll() {
   document.getElementById("btn-suggest")?.classList.toggle("hidden", !user);
   document.getElementById("btn-profile")?.classList.toggle("hidden", !user);
 
-  const pendingCount = state.requests.filter(r => r.status === "Pending" && !isExpired(r.createdAt)).length;
+  const pendingReset = state.requests.filter(r => r.type === "reset" && r.status === "Pending" && !isExpired(r.createdAt)).length;
   const unreadSuggestions = state.suggestions.filter(s => s.status === "Pending").length;
-  const totalBadge = pendingCount + unreadSuggestions;
+  const totalBadge = pendingReset + unreadSuggestions;
   const badge = document.getElementById("inbox-badge");
   badge.textContent = totalBadge;
   badge.classList.toggle("hidden", totalBadge === 0);
@@ -431,8 +454,20 @@ function renderAll() {
     filterBar.classList.add("hidden");
   }
 
+  syncFilterChipsUI();
   renderRecentStrip();
   renderSongList();
+}
+
+function syncFilterChipsUI() {
+  const anyActive = activeFilters.annotated || activeFilters.pinned || activeFilters.hasLyrics;
+  document.querySelectorAll(".filter-chip").forEach(chip => {
+    const f = chip.dataset.filter;
+    if (f === "all") chip.classList.toggle("active", !anyActive);
+    else chip.classList.toggle("active", Boolean(activeFilters[f]));
+  });
+  const sortSel = document.getElementById("sort-select");
+  if (sortSel) sortSel.value = activeSort;
 }
 
 function renderRecentStrip() {
@@ -454,12 +489,20 @@ function findSnippet(song, q) {
   return noteHit ? `Note: ${noteHit[1]}` : "";
 }
 
+function songTimestamp(id) {
+  const m = String(id).match(/^s_(\d+)/);
+  return m ? Number(m[1]) : 0;
+}
+
 function renderSongList() {
   const container = document.getElementById("song-list-container");
   const q = document.getElementById("search-input").value.trim().toLowerCase();
 
   let list = state.songs.filter(song => {
     if (activeArtistFilter && song.artist !== activeArtistFilter) return false;
+    if (activeFilters.annotated && !Object.keys(song.notes || {}).length) return false;
+    if (activeFilters.pinned && !state.favorites.includes(song.id)) return false;
+    if (activeFilters.hasLyrics && !(song.lyrics || "").trim().length) return false;
     if (!q) return true;
     const noteText = Object.values(song.notes || {}).join(" ").toLowerCase();
     return song.title.toLowerCase().includes(q) ||
@@ -468,7 +511,14 @@ function renderSongList() {
            noteText.includes(q);
   });
 
-  list = [...list].sort((a, b) => (state.favorites.includes(b.id) ? 1 : 0) - (state.favorites.includes(a.id) ? 1 : 0));
+  const sorters = {
+    az: (a, b) => a.title.localeCompare(b.title),
+    za: (a, b) => b.title.localeCompare(a.title),
+    artist: (a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title),
+    recent: (a, b) => songTimestamp(b.id) - songTimestamp(a.id)
+  };
+  list = [...list].sort(sorters[activeSort] || sorters.az);
+
   const countText = `${list.length} ${list.length === 1 ? "track" : "tracks"}`;
 
   if (!list.length) {
@@ -496,7 +546,7 @@ function renderSongList() {
       }).join("")}
     </div>`;
 
-  const canReorder = hasPermission(getCurrentUser(), "manageSongs") && !q && !activeArtistFilter;
+  const canReorder = hasPermission(getCurrentUser(), "manageSongs") && !q && !activeArtistFilter && activeSort === "az" && !activeFilters.annotated && !activeFilters.pinned && !activeFilters.hasLyrics;
 
   container.querySelectorAll(".song-row[data-id]").forEach(row => {
     row.addEventListener("click", (e) => {
@@ -647,6 +697,26 @@ document.getElementById("search-input").addEventListener("input", () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(renderSongList, 150);
 });
+
+// Filter chips
+document.querySelectorAll(".filter-chip").forEach(chip => {
+  chip.onclick = () => {
+    const f = chip.dataset.filter;
+    if (f === "all") {
+      activeFilters = { annotated: false, pinned: false, hasLyrics: false };
+    } else {
+      activeFilters[f] = !activeFilters[f];
+    }
+    syncFilterChipsUI();
+    renderSongList();
+  };
+});
+
+// Sort dropdown
+document.getElementById("sort-select").onchange = (e) => {
+  activeSort = e.target.value;
+  renderSongList();
+};
 
 document.getElementById("clear-artist-filter").onclick = () => { activeArtistFilter = null; renderAll(); };
 document.getElementById("dismiss-announcement").onclick = () => document.getElementById("announcement-banner").classList.add("hidden");
@@ -1060,56 +1130,45 @@ document.getElementById("form-force-pw").onsubmit = async (e) => {
   closeAllModals();
 };
 
+// ===== OPEN SIGNUP (Option C) =====
 document.getElementById("form-signup").onsubmit = async (e) => {
   e.preventDefault();
   const uname = document.getElementById("signup-username").value.trim();
   const pw = document.getElementById("signup-password").value;
 
-  if (ensureFirebaseInit() && firebaseAuthInstance && uname.includes("@")) {
-    try {
-      const cred = await firebaseAuthInstance.createUserWithEmailAndPassword(uname, pw);
-      const fbUser = cred.user;
-      const display = uname.split("@")[0];
-      await fbUser.updateProfile({ displayName: display }).catch(() => {});
-      state.sessionUser = {
-        uid: fbUser.uid,
-        email: fbUser.email || uname,
-        username: display,
-        provider: "password",
-        role: "user"
-      };
-      saveState();
-      renderAll();
-      showAuthMsg("Account created & signed in across devices!");
-      e.target.reset();
-      closeAllModals();
-      return;
-    } catch (err) {
-      return showAuthMsg(err.message || "Could not create account.");
-    }
+  if (!/^[a-zA-Z0-9._-]{2,24}$/.test(uname)) {
+    return showAuthMsg("Username: 2-24 letters, numbers, dots, underscores, or hyphens only.");
+  }
+  if (pw.length < 6) {
+    return showAuthMsg("Password must be at least 6 characters.");
+  }
+  if (!canSignupNow()) {
+    return showAuthMsg("Too many signups from this browser. Try again later.");
   }
 
   await refreshUsersFromCloudOnce();
   if (state.users.some(u => u.username.toLowerCase() === uname.toLowerCase())) {
     return showAuthMsg("That username is already taken.");
   }
-  const check = canSubmitAuthRequest(state.requests, uname, "signup");
-  if (!check.ok) return showAuthMsg(check.msg);
 
-  const ticket = makeTicket();
-  state.requests.unshift({
-    ticket,
-    type: "signup",
+  const newUser = {
     username: uname,
     passwordHash: await hashPassword(pw),
-    status: "Pending",
+    role: "user",
+    banned: false,
+    permissions: defaultPermissions("user"),
+    mustChangePassword: false,
     createdAt: Date.now()
-  });
+  };
+  state.users.push(newUser);
+  state.sessionUser = { username: uname, role: "user" };
+  addLog(`New user signed up: "${uname}"`);
   saveState();
-  await syncRequestsToCloud();
+  await Promise.all([syncUsersToCloud(), syncLogsToCloud()]);
   renderAll();
-  showAuthMsg(`Request submitted! Track with code: ${ticket}`);
+  showAuthMsg("Account created! You are now signed in.");
   e.target.reset();
+  setTimeout(() => closeAllModals(), 900);
 };
 
 document.getElementById("form-forgot").onsubmit = async (e) => {
@@ -1127,7 +1186,7 @@ document.getElementById("form-forgot").onsubmit = async (e) => {
     }
   }
 
-  const check = canSubmitAuthRequest(state.requests, uname, "reset");
+  const check = canSubmitResetRequest(state.requests, uname);
   if (!check.ok) return showAuthMsg(check.msg);
 
   const ticket = makeTicket();
@@ -1148,12 +1207,12 @@ document.getElementById("form-forgot").onsubmit = async (e) => {
 document.getElementById("form-status").onsubmit = (e) => {
   e.preventDefault();
   const code = document.getElementById("status-ticket").value.trim().toUpperCase();
-  const req = state.requests.find(r => r.ticket === code);
+  const req = state.requests.find(r => r.ticket === code && r.type === "reset");
   const box = document.getElementById("status-result");
   box.classList.remove("hidden");
-  if (!req) { box.textContent = "Ticket not found."; return; }
+  if (!req) { box.textContent = "Ticket not found (only password reset tickets are tracked here)."; return; }
   const expiredNote = req.status === "Pending" && isExpired(req.createdAt) ? " (Expired)" : "";
-  box.textContent = `${req.ticket} • ${req.type.toUpperCase()} • Status: ${req.status}${expiredNote}`;
+  box.textContent = `${req.ticket} • RESET • Status: ${req.status}${expiredNote}`;
 };
 
 document.getElementById("btn-admin-panel").onclick = () => {
@@ -1213,6 +1272,7 @@ createUserForm.onsubmit = async (e) => {
   const forceChange = document.getElementById("new-user-force-pw").checked;
 
   if (!/^[a-zA-Z0-9._-]{2,24}$/.test(username)) return showCreateUserMsg("Use 2-24 letters, numbers, dots, underscores, or hyphens.");
+  if (password.length < 6) return showCreateUserMsg("Password must be at least 6 characters.");
 
   await refreshUsersFromCloudOnce();
   if (state.users.some(u => u.username.toLowerCase() === username.toLowerCase())) return showCreateUserMsg("Username already exists.");
@@ -1254,22 +1314,24 @@ function renderAdminConsole() {
   const adminsListEl = document.getElementById("admins-list");
   const logEl = document.getElementById("admin-tab-log");
 
+  const resetRequests = state.requests.filter(r => r.type === "reset");
+
   if (!hasPermission(me, "manageApprovals")) {
     inbox.innerHTML = `<p class="muted">You do not have permission to manage approvals.</p>`;
-  } else if (!state.requests.length) {
-    inbox.innerHTML = `<p class="muted">No requests yet.</p>`;
+  } else if (!resetRequests.length) {
+    inbox.innerHTML = `<p class="muted">No password reset requests yet.</p>`;
   } else {
-    inbox.innerHTML = state.requests.map(r => {
+    inbox.innerHTML = resetRequests.map(r => {
       const expired = r.status === "Pending" && isExpired(r.createdAt);
       return `
       <div class="admin-card">
         <div class="admin-card-row">
-          <span><strong>${escapeHtml(r.username)}</strong> • ${r.type.toUpperCase()} • <code>${r.ticket}</code></span>
+          <span><strong>${escapeHtml(r.username)}</strong> • RESET • <code>${r.ticket}</code></span>
           <span class="muted">${expired ? "Expired" : r.status}</span>
         </div>
         ${r.status === "Pending" && !expired ? `
           <div class="form-actions" style="margin-top:8px;">
-            <button class="btn-primary" data-approve="${r.ticket}">${r.type === "signup" ? "Approve" : "Reset Temp PW"}</button>
+            <button class="btn-primary" data-approve="${r.ticket}">Reset Temp PW</button>
             <button class="btn-danger" data-reject="${r.ticket}">Reject</button>
           </div>` : ""}
       </div>`;
@@ -1278,31 +1340,16 @@ function renderAdminConsole() {
     inbox.querySelectorAll("[data-approve]").forEach(btn => btn.onclick = async () => {
       const req = state.requests.find(x => x.ticket === btn.dataset.approve);
       if (!req) return;
-      if (req.type === "signup") {
-        if (!state.users.some(u => u.username.toLowerCase() === req.username.toLowerCase())) {
-          state.users.push({
-            username: req.username,
-            passwordHash: req.passwordHash,
-            role: "user",
-            banned: false,
-            permissions: defaultPermissions("user"),
-            mustChangePassword: false
-          });
-        }
-        req.status = "Approved";
-        addLog(`Approved signup for "${req.username}"`);
-      } else {
-        const u = state.users.find(x => x.username.toLowerCase() === req.username.toLowerCase());
-        if (u) {
-          const tempPw = "temp" + Math.floor(1000 + Math.random() * 9000);
-          u.passwordHash = await hashPassword(tempPw);
-          u.mustChangePassword = true;
-          u.tempCreatedAt = Date.now();
-          alert(`Temporary password for ${u.username}: ${tempPw} (expires in 24h)`);
-        }
-        req.status = "Reset Done";
-        addLog(`Reset password for "${req.username}"`);
+      const u = state.users.find(x => x.username.toLowerCase() === req.username.toLowerCase());
+      if (u) {
+        const tempPw = "temp" + Math.floor(1000 + Math.random() * 9000);
+        u.passwordHash = await hashPassword(tempPw);
+        u.mustChangePassword = true;
+        u.tempCreatedAt = Date.now();
+        alert(`Temporary password for ${u.username}: ${tempPw} (expires in 24h)`);
       }
+      req.status = "Reset Done";
+      addLog(`Reset password for "${req.username}"`);
       saveState();
       await Promise.all([syncUsersToCloud(), syncRequestsToCloud()]);
       renderAll();
@@ -1313,7 +1360,7 @@ function renderAdminConsole() {
       const req = state.requests.find(x => x.ticket === btn.dataset.reject);
       if (!req) return;
       req.status = "Rejected";
-      addLog(`Rejected ${req.type} for "${req.username}"`);
+      addLog(`Rejected reset for "${req.username}"`);
       saveState();
       await syncRequestsToCloud();
       renderAll();
