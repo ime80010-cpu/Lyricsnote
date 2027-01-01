@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-    <!-- Pinned Announcement Banner -->
+  <!-- Pinned Announcement Banner -->
   <div id="announcement-banner" class="announcement-banner hidden">
     <span id="announcement-text"></span>
     <button id="dismiss-announcement" class="icon-btn" aria-label="Dismiss">&times;</button>
@@ -43,6 +43,25 @@
     <div id="artist-filter-bar" class="filter-bar hidden">
       <span>Filtered by artist: <strong id="active-artist-name"></strong></span>
       <button id="clear-artist-filter" class="btn-chip-clear">Clear &times;</button>
+    </div>
+
+    <!-- Filter + Sort Row -->
+    <div class="filter-sort-row">
+      <div id="filter-chips" class="filter-chips">
+        <button class="filter-chip active" data-filter="all">All</button>
+        <button class="filter-chip" data-filter="annotated">Annotated</button>
+        <button class="filter-chip" data-filter="pinned">Pinned</button>
+        <button class="filter-chip" data-filter="hasLyrics">Has Lyrics</button>
+      </div>
+      <div class="sort-wrap">
+        <label for="sort-select" class="sort-label">Sort</label>
+        <select id="sort-select" class="sort-select">
+          <option value="az">A-Z</option>
+          <option value="za">Z-A</option>
+          <option value="artist">Artist A-Z</option>
+          <option value="recent">Recently Added</option>
+        </select>
+      </div>
     </div>
 
     <!-- Recently Viewed Strip -->
@@ -129,7 +148,7 @@
       </div>
       <div class="tabs">
         <button class="tab-btn active" data-auth-tab="login">Login</button>
-        <button class="tab-btn" data-auth-tab="signup">Request Account</button>
+        <button class="tab-btn" data-auth-tab="signup">Sign Up</button>
         <button class="tab-btn" data-auth-tab="forgot">Forgot</button>
         <button class="tab-btn" data-auth-tab="status">Status</button>
       </div>
@@ -143,9 +162,9 @@
         </form>
 
         <form id="form-signup" class="form-stack hidden">
-          <label>Desired Username <input type="text" id="signup-username" required /></label>
-          <label>Initial Password <input type="password" id="signup-password" required minlength="4" /></label>
-          <button type="submit" class="btn-primary">Submit Request</button>
+          <label>Username <input type="text" id="signup-username" required minlength="2" maxlength="24" placeholder="e.g. arjun_dev" /></label>
+          <label>Password <input type="password" id="signup-password" required minlength="6" placeholder="Min 6 characters" /></label>
+          <button type="submit" class="btn-primary">Create Account</button>
         </form>
 
         <form id="form-forgot" class="form-stack hidden">
@@ -155,6 +174,7 @@
         </form>
 
         <form id="form-status" class="form-stack hidden">
+          <p class="muted small">Track your password reset request with the ticket code.</p>
           <label>Ticket Code <input type="text" id="status-ticket" placeholder="e.g. TKT-1042" required /></label>
           <button type="submit" class="btn-primary">Check Status</button>
           <div id="status-result" class="status-box hidden"></div>
@@ -171,8 +191,8 @@
       </div>
       <form id="form-force-pw" class="modal-body form-stack">
         <p class="muted small">You are using a default or temporary password. Set a new password to continue.</p>
-        <label>New Password <input type="password" id="new-pw-input" required minlength="4" /></label>
-        <label>Confirm Password <input type="password" id="confirm-pw-input" required minlength="4" /></label>
+        <label>New Password <input type="password" id="new-pw-input" required minlength="6" /></label>
+        <label>Confirm Password <input type="password" id="confirm-pw-input" required minlength="6" /></label>
         <div id="force-pw-msg" class="auth-msg hidden"></div>
         <button type="submit" class="btn-primary">Update Password</button>
       </form>
@@ -233,7 +253,7 @@
         <button class="icon-btn close-modal">&times;</button>
       </div>
       <div class="tabs">
-        <button class="tab-btn active" data-admin-tab="inbox">Inbox / Requests</button>
+        <button class="tab-btn active" data-admin-tab="inbox">Password Resets</button>
         <button class="tab-btn" data-admin-tab="suggestions">Suggestions <span id="sug-badge" class="badge hidden">0</span></button>
         <button class="tab-btn" data-admin-tab="admins">Admins &amp; Roles</button>
         <button class="tab-btn" data-admin-tab="log">Activity Log</button>
@@ -255,7 +275,7 @@
             </label>
             <label>
               Initial Password
-              <input type="password" id="new-user-password" required minlength="4" placeholder="Min 4 characters" />
+              <input type="password" id="new-user-password" required minlength="6" placeholder="Min 6 characters" />
             </label>
             <label>
               Role
@@ -330,9 +350,9 @@
             <input type="file" id="input-import-json" accept="application/json" hidden />
           </label>
         </div>
-       <div class="sync-warning-note">
-            Note: Data and accounts sync to the cloud when Firebase is available; otherwise they stay local in this browser.
-            Use <strong>Export Backup</strong> for a local JSON copy on another device.
+        <div class="sync-warning-note">
+          Note: Data and accounts sync to the cloud when Firebase is available; otherwise they stay local in this browser.
+          Use <strong>Export Backup</strong> for a local JSON copy on another device.
         </div>
       </div>
     </div>
@@ -361,9 +381,9 @@
   <!-- Hover Note Popover -->
   <div id="note-popover" class="note-popover hidden"></div>
 
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script> <!-- yeh nayi line -->
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
   <script src="script.js"></script>
 </body>
 </html>
