@@ -139,7 +139,7 @@
     </div>
   </div>
 
-  <!-- Auth Modal (Email/Password + Google) -->
+  <!-- Auth Modal (Email/Username + Password + Google) -->
   <div id="modal-auth" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -155,7 +155,7 @@
         <div id="auth-message" class="auth-msg hidden"></div>
 
         <form id="form-login" class="form-stack">
-          <label>Email <input type="email" id="login-email" required autocomplete="email" placeholder="you@example.com" /></label>
+          <label>Email or Username <input type="text" id="login-email" required autocomplete="username" placeholder="you@example.com or username" /></label>
           <label>Password <input type="password" id="login-password" required autocomplete="current-password" /></label>
           <button type="submit" class="btn-primary">Sign In</button>
         </form>
