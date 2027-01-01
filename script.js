@@ -1290,7 +1290,7 @@ function renderAdminConsole() {
     : `<p class="muted">No activity logged yet.</p>`;
 }
 const FIREBASE_CONFIG = {
-  apiKey: "AIzaSyAWdfu6n_icxouE7vDCo_HPSYLehrIddJ8",
+  apiKey: "AIzaSyDNQWHkRb2nUsxOVA07v4EfREinSkqU4J0",
   authDomain: "lyricsnote-762dc.firebaseapp.com",
   databaseURL: "https://lyricsnote-762dc-default-rtdb.firebaseio.com",
   projectId: "lyricsnote-762dc",
