@@ -139,7 +139,7 @@
     </div>
   </div>
 
-  <!-- Insta-Style Auth Modal -->
+  <!-- Auth Modal (Email/Password + Google) -->
   <div id="modal-auth" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -150,51 +150,49 @@
         <button class="tab-btn active" data-auth-tab="login">Login</button>
         <button class="tab-btn" data-auth-tab="signup">Sign Up</button>
         <button class="tab-btn" data-auth-tab="forgot">Forgot</button>
-        <button class="tab-btn" data-auth-tab="status">Status</button>
       </div>
       <div class="modal-body">
         <div id="auth-message" class="auth-msg hidden"></div>
 
         <form id="form-login" class="form-stack">
-          <label>Username <input type="text" id="login-username" required autocomplete="username" /></label>
+          <label>Email <input type="email" id="login-email" required autocomplete="email" placeholder="you@example.com" /></label>
           <label>Password <input type="password" id="login-password" required autocomplete="current-password" /></label>
           <button type="submit" class="btn-primary">Sign In</button>
         </form>
 
         <form id="form-signup" class="form-stack hidden">
           <label>Username <input type="text" id="signup-username" required minlength="2" maxlength="24" placeholder="e.g. arjun_dev" /></label>
+          <label>Email <input type="email" id="signup-email" required autocomplete="email" placeholder="you@example.com" /></label>
           <label>Password <input type="password" id="signup-password" required minlength="6" placeholder="Min 6 characters" /></label>
           <button type="submit" class="btn-primary">Create Account</button>
         </form>
 
         <form id="form-forgot" class="form-stack hidden">
-          <p class="muted small">Sends a reset request to the Admin Inbox (5-minute cooldown, 24h expiry).</p>
-          <label>Username <input type="text" id="forgot-username" required /></label>
-          <button type="submit" class="btn-primary">Send Reset Request</button>
+          <p class="muted small">We'll send a password reset link to your email.</p>
+          <label>Email <input type="email" id="forgot-email" required placeholder="you@example.com" /></label>
+          <button type="submit" class="btn-primary">Send Reset Email</button>
         </form>
 
-        <form id="form-status" class="form-stack hidden">
-          <p class="muted small">Track your password reset request with the ticket code.</p>
-          <label>Ticket Code <input type="text" id="status-ticket" placeholder="e.g. TKT-1042" required /></label>
-          <button type="submit" class="btn-primary">Check Status</button>
-          <div id="status-result" class="status-box hidden"></div>
-        </form>
+        <div id="auth-appeal-box" class="hidden" style="margin-top:12px; text-align:center;">
+          <button type="button" id="btn-open-appeal" class="btn-ghost" style="width:100%;">Appeal Ban / Deletion</button>
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- Force Password Change Modal -->
+  <!-- Force Username + Password Modal (Google first-time / temp) -->
   <div id="modal-force-pw" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
-        <h2>Change Password Required</h2>
+        <h2>Complete Your Account</h2>
       </div>
       <form id="form-force-pw" class="modal-body form-stack">
-        <p class="muted small">You are using a default or temporary password. Set a new password to continue.</p>
+        <p class="muted small" id="force-pw-desc">Set a username and password so you can also sign in with email + password next time.</p>
+        <label>Username <input type="text" id="force-username-input" required minlength="2" maxlength="24" placeholder="e.g. arjun_dev" /></label>
         <label>New Password <input type="password" id="new-pw-input" required minlength="6" /></label>
         <label>Confirm Password <input type="password" id="confirm-pw-input" required minlength="6" /></label>
         <div id="force-pw-msg" class="auth-msg hidden"></div>
-        <button type="submit" class="btn-primary">Update Password</button>
+        <button type="submit" class="btn-primary">Save & Continue</button>
       </form>
     </div>
   </div>
@@ -218,7 +216,7 @@
     </div>
   </div>
 
-  <!-- Suggestion Modal (Users & Co-Admins) -->
+  <!-- Suggestion Modal -->
   <div id="modal-suggest" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -245,6 +243,23 @@
     </div>
   </div>
 
+  <!-- Appeal Modal -->
+  <div id="modal-appeal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Submit Appeal</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <form id="form-appeal" class="modal-body form-stack">
+        <p class="muted small">If your account was banned or deleted, submit an appeal here. Max 2 appeals per account.</p>
+        <label>Email <input type="email" id="appeal-email" required placeholder="you@example.com" /></label>
+        <label>Reason <textarea id="appeal-reason" rows="4" required placeholder="Explain why your account should be restored..."></textarea></label>
+        <div id="appeal-msg" class="auth-msg hidden"></div>
+        <button type="submit" class="btn-primary">Submit Appeal</button>
+      </form>
+    </div>
+  </div>
+
   <!-- Admin Panel Modal -->
   <div id="modal-admin" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
@@ -253,53 +268,19 @@
         <button class="icon-btn close-modal">&times;</button>
       </div>
       <div class="tabs">
-        <button class="tab-btn active" data-admin-tab="inbox">Password Resets</button>
+        <button class="tab-btn active" data-admin-tab="appeals">Appeals <span id="appeal-badge" class="badge hidden">0</span></button>
         <button class="tab-btn" data-admin-tab="suggestions">Suggestions <span id="sug-badge" class="badge hidden">0</span></button>
         <button class="tab-btn" data-admin-tab="admins">Admins &amp; Roles</button>
         <button class="tab-btn" data-admin-tab="log">Activity Log</button>
         <button class="tab-btn" data-admin-tab="notice">Announcement</button>
       </div>
       <div class="modal-body">
-        <div id="admin-tab-inbox"></div>
+        <div id="admin-tab-appeals"></div>
         <div id="admin-tab-suggestions" class="hidden"></div>
-
         <div id="admin-tab-admins" class="hidden">
-          <form id="form-create-user" class="admin-card form-stack" style="margin-bottom:14px;">
-            <div class="admin-card-row">
-              <strong>Create New Account</strong>
-              <span id="admin-cap-label" class="muted small"></span>
-            </div>
-            <label>
-              Username
-              <input type="text" id="new-user-username" required minlength="2" placeholder="e.g. rohan" />
-            </label>
-            <label>
-              Initial Password
-              <input type="password" id="new-user-password" required minlength="6" placeholder="Min 6 characters" />
-            </label>
-            <label>
-              Role
-              <select id="new-user-role">
-                <option value="user">Normal User</option>
-                <option value="admin">Co-Admin</option>
-              </select>
-            </label>
-            <div id="new-user-perms" class="perm-toggles hidden">
-              <label><input type="checkbox" id="new-perm-songs" checked /> Songs/Notes</label>
-              <label><input type="checkbox" id="new-perm-approvals" /> User Approvals</label>
-            </div>
-            <label class="perm-toggles" style="margin-top:0;">
-              <input type="checkbox" id="new-user-force-pw" checked /> Force password change on first login (24h expiry)
-            </label>
-            <div id="create-user-msg" class="auth-msg hidden"></div>
-            <button type="submit" class="btn-primary">Create Account</button>
-          </form>
-
           <div id="admins-list"></div>
         </div>
-
         <div id="admin-tab-log" class="hidden"></div>
-
         <div id="admin-tab-notice" class="hidden">
           <form id="form-announcement" class="form-stack">
             <label>
