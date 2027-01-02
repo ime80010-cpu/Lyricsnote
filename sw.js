@@ -1,4 +1,4 @@
-const CACHE_NAME = "lyricnote-v13";
+const CACHE_NAME = "lyricnote-v14";
 const ASSETS = ["./", "./index.html", "./style.css", "./script.js", "./manifest.json"];
 
 self.addEventListener("install", (e) => {
