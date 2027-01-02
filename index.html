@@ -7,6 +7,11 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <!-- Network Status Banner -->
+  <div id="network-banner" class="network-banner hidden">
+    <span id="network-text">You are offline. Changes will sync when back online.</span>
+  </div>
+
   <!-- Pinned Announcement Banner -->
   <div id="announcement-banner" class="announcement-banner hidden">
     <span id="announcement-text"></span>
@@ -21,7 +26,7 @@
     </div>
 
     <div class="search-wrap">
-      <input type="search" id="search-input" placeholder="Search songs, artists, lyrics, or notes..." autocomplete="off" />
+      <input type="search" id="search-input" placeholder="Search songs, artists, lyrics, or notes... (Press /)" autocomplete="off" />
     </div>
 
     <div class="topbar-actions">
@@ -31,7 +36,10 @@
         Admin <span id="inbox-badge" class="badge hidden">0</span>
       </button>
       <button id="btn-suggest" class="btn-ghost hidden">Suggest</button>
-      <button id="btn-profile" class="btn-ghost hidden">Profile</button>
+      <button id="btn-profile" class="btn-ghost hidden">
+        <span id="topbar-avatar" class="avatar avatar-sm hidden"></span>
+        <span id="topbar-username">Profile</span>
+      </button>
       <button id="btn-backup" class="btn-ghost">Backup</button>
       <button id="btn-auth" class="btn-ghost">Login</button>
     </div>
@@ -60,6 +68,7 @@
           <option value="za">Z-A</option>
           <option value="artist">Artist A-Z</option>
           <option value="recent">Recently Added</option>
+          <option value="trending">Trending</option>
         </select>
       </div>
     </div>
@@ -85,6 +94,9 @@
           <p id="view-song-artist" class="muted"></p>
         </div>
         <div class="modal-header-actions">
+          <button id="btn-copy-lyrics" class="btn-ghost" title="Copy full lyrics">Copy Lyrics</button>
+          <button id="btn-text-minus" class="btn-ghost" title="Smaller text">A-</button>
+          <button id="btn-text-plus" class="btn-ghost" title="Larger text">A+</button>
           <button id="btn-select-lines" class="btn-ghost">Select Lines</button>
           <button id="btn-pin-song" class="btn-ghost">Pin</button>
           <button id="btn-share-card" class="btn-ghost">Share Card</button>
@@ -133,13 +145,13 @@
           <textarea id="input-song-notes" rows="4" placeholder="Khairiyat pucho :: Talks about asking if someone is truly well"></textarea>
         </label>
         <div class="form-actions">
-          <button type="submit" class="btn-primary">Save Song</button>
+          <button type="submit" class="btn-primary" id="btn-save-song">Save Song</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- Auth Modal (Email/Username + Password + Google) -->
+  <!-- Auth Modal -->
   <div id="modal-auth" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -157,20 +169,20 @@
         <form id="form-login" class="form-stack">
           <label>Email or Username <input type="text" id="login-email" required autocomplete="username" placeholder="you@example.com or username" /></label>
           <label>Password <input type="password" id="login-password" required autocomplete="current-password" /></label>
-          <button type="submit" class="btn-primary">Sign In</button>
+          <button type="submit" class="btn-primary" id="btn-login-submit">Sign In</button>
         </form>
 
         <form id="form-signup" class="form-stack hidden">
           <label>Username <input type="text" id="signup-username" required minlength="2" maxlength="24" placeholder="e.g. arjun_dev" /></label>
           <label>Email <input type="email" id="signup-email" required autocomplete="email" placeholder="you@example.com" /></label>
           <label>Password <input type="password" id="signup-password" required minlength="6" placeholder="Min 6 characters" /></label>
-          <button type="submit" class="btn-primary">Create Account</button>
+          <button type="submit" class="btn-primary" id="btn-signup-submit">Create Account</button>
         </form>
 
         <form id="form-forgot" class="form-stack hidden">
           <p class="muted small">We'll send a password reset link to your email.</p>
           <label>Email <input type="email" id="forgot-email" required placeholder="you@example.com" /></label>
-          <button type="submit" class="btn-primary">Send Reset Email</button>
+          <button type="submit" class="btn-primary" id="btn-forgot-submit">Send Reset Email</button>
         </form>
 
         <div id="auth-appeal-box" class="hidden" style="margin-top:12px; text-align:center;">
@@ -180,7 +192,7 @@
     </div>
   </div>
 
-  <!-- Force Username + Password Modal (Google first-time / temp) -->
+  <!-- Force Username + Password Modal -->
   <div id="modal-force-pw" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -192,27 +204,36 @@
         <label>New Password <input type="password" id="new-pw-input" required minlength="6" /></label>
         <label>Confirm Password <input type="password" id="confirm-pw-input" required minlength="6" /></label>
         <div id="force-pw-msg" class="auth-msg hidden"></div>
-        <button type="submit" class="btn-primary">Save & Continue</button>
+        <button type="submit" class="btn-primary" id="btn-force-pw-submit">Save & Continue</button>
       </form>
     </div>
   </div>
 
-  <!-- Profile / Change Username Modal -->
+  <!-- Profile Modal -->
   <div id="modal-profile" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
         <h2>Account Profile</h2>
         <button class="icon-btn close-modal">&times;</button>
       </div>
-      <form id="form-profile-username" class="modal-body form-stack">
-        <p class="muted small">Current user: <strong id="profile-current-username"></strong></p>
-        <label>
-          New Username
-          <input type="text" id="input-new-username" required minlength="2" maxlength="24" placeholder="e.g. arjun_dev" />
-        </label>
-        <div id="profile-msg" class="auth-msg hidden"></div>
-        <button type="submit" class="btn-primary">Save Username</button>
-      </form>
+      <div class="modal-body">
+        <div class="profile-head">
+          <div id="profile-avatar" class="avatar avatar-lg"></div>
+          <div>
+            <div class="profile-name" id="profile-current-username"></div>
+            <div class="muted small" id="profile-email"></div>
+          </div>
+        </div>
+        <hr class="divider-hr" />
+        <form id="form-profile-username" class="form-stack">
+          <label>
+            New Username
+            <input type="text" id="input-new-username" required minlength="2" maxlength="24" placeholder="e.g. arjun_dev" />
+          </label>
+          <div id="profile-msg" class="auth-msg hidden"></div>
+          <button type="submit" class="btn-primary" id="btn-save-username">Save Username</button>
+        </form>
+      </div>
     </div>
   </div>
 
@@ -237,7 +258,7 @@
           Message
           <textarea id="suggest-message" rows="4" required placeholder="Write your suggestion..."></textarea>
         </label>
-        <button type="submit" class="btn-primary">Submit Suggestion</button>
+        <button type="submit" class="btn-primary" id="btn-suggest-submit">Submit Suggestion</button>
         <div id="my-suggestions-list" class="form-stack"></div>
       </form>
     </div>
@@ -255,7 +276,7 @@
         <label>Email <input type="email" id="appeal-email" required placeholder="you@example.com" /></label>
         <label>Reason <textarea id="appeal-reason" rows="4" required placeholder="Explain why your account should be restored..."></textarea></label>
         <div id="appeal-msg" class="auth-msg hidden"></div>
-        <button type="submit" class="btn-primary">Submit Appeal</button>
+        <button type="submit" class="btn-primary" id="btn-appeal-submit">Submit Appeal</button>
       </form>
     </div>
   </div>
@@ -297,7 +318,7 @@
     </div>
   </div>
 
-  <!-- Backup / Export / Import + Background Customizer Modal -->
+  <!-- Backup Modal -->
   <div id="modal-backup" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -339,7 +360,7 @@
     </div>
   </div>
 
-  <!-- Annotated Screenshot / Share Card Modal -->
+  <!-- Share Card Modal -->
   <div id="modal-share" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -361,6 +382,9 @@
 
   <!-- Hover Note Popover -->
   <div id="note-popover" class="note-popover hidden"></div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
 
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
