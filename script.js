@@ -1,6 +1,8 @@
-const STORAGE_KEY = "lyricnote_state_v12";
+const STORAGE_KEY = "lyricnote_state_v13";
 const SONGS_DATA_URL = "./songs-data.json";
 const MAIN_ADMIN_EMAIL = "ime80010@gmail.com";
+const GUEST_MAX_SONGS = 2;
+const GUEST_SEEN_KEY = "lyricnote_guest_seen_ids_v1";
 
 const AUTH_RULES = {
   MAX_ADMINS: 3,
@@ -208,6 +210,17 @@ function extractYouTubeId(url = "") {
 function dateKeyLocal(ts) {
   const d = new Date(ts);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function getGuestSeenIds() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(GUEST_SEEN_KEY) || "[]");
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
+}
+
+function saveGuestSeenIds(ids) {
+  try { localStorage.setItem(GUEST_SEEN_KEY, JSON.stringify(ids.slice(0, GUEST_MAX_SONGS))); } catch {}
 }
 
 let state = {
@@ -591,6 +604,18 @@ function renderAll() {
     if (uname) uname.textContent = user.username;
   }
 
+  // Guest limit pill
+  const guestPill = document.getElementById("guest-limit-pill");
+  if (guestPill) {
+    if (!user) {
+      const seen = getGuestSeenIds();
+      guestPill.textContent = `Guest: ${seen.length}/${GUEST_MAX_SONGS} free`;
+      guestPill.classList.remove("hidden");
+    } else {
+      guestPill.classList.add("hidden");
+    }
+  }
+
   const pendingAppeals = state.appeals.filter(a => a.status === "Pending").length;
   const pendingReports = state.reports.filter(r => r.status === "Pending").length;
   const unreadSuggestions = state.suggestions.filter(s => s.status === "Pending").length;
@@ -765,6 +790,8 @@ function renderSongList() {
   list = [...list].sort(sorters[activeSort] || sorters.az);
 
   const countText = `${list.length} ${list.length === 1 ? "track" : "tracks"}`;
+  const user = getCurrentUser();
+  const guestSeen = user ? [] : getGuestSeenIds();
 
   if (!list.length) {
     container.innerHTML = `
@@ -787,13 +814,14 @@ function renderSongList() {
         const views = song.views || 0;
         const isChecked = bulkSelectedIds.has(song.id);
         const hasVideo = Boolean(extractYouTubeId(song.youtubeUrl));
+        const isLocked = !user && guestSeen.length >= GUEST_MAX_SONGS && !guestSeen.includes(song.id);
         return `
         <div class="song-row" role="listitem" data-id="${song.id}" draggable="true" tabindex="0">
           <label class="bulk-check-wrap" onclick="event.stopPropagation()">
             <input type="checkbox" class="bulk-check" data-bulk-id="${song.id}" ${isChecked ? "checked" : ""} />
           </label>
           <div class="song-meta-stack">
-            <span class="song-title">${hasVideo ? `<span class="video-dot" title="YouTube video available">▶️</span> ` : ""}${highlightMatch(song.title, q)}</span>
+            <span class="song-title">${isLocked ? "🔒 " : (hasVideo ? `<span class="video-dot" title="YouTube video available">▶️</span> ` : "")}${highlightMatch(song.title, q)}</span>
             <span class="song-artist" data-artist="${escapeHtml(song.artist)}" title="Open artist view">${highlightMatch(song.artist, q)}</span>
             ${snippet ? `<span class="search-snippet">${highlightMatch(snippet, q)}</span>` : ""}
           </div>
@@ -1012,6 +1040,22 @@ function toggleAutoScroll() {
 async function openSong(id) {
   const song = state.songs.find(s => s.id === id);
   if (!song) return;
+
+  // Guest Limit Check (2 unique songs max)
+  const me = getCurrentUser();
+  if (!me) {
+    const seen = getGuestSeenIds();
+    if (!seen.includes(id) && seen.length >= GUEST_MAX_SONGS) {
+      openModal("modal-guest-limit");
+      return;
+    }
+    if (!seen.includes(id)) {
+      seen.push(id);
+      saveGuestSeenIds(seen);
+      renderAll();
+    }
+  }
+
   currentSongId = id;
   lineSelectMode = false;
   selectedLineIndices = [];
@@ -1066,6 +1110,11 @@ function closeAllModals(fromPopstate = false) {
 }
 
 document.querySelectorAll(".close-modal").forEach(btn => btn.onclick = () => closeAllModals(false));
+
+document.getElementById("btn-guest-login")?.addEventListener("click", () => {
+  closeAllModals(false);
+  openModal("modal-auth");
+});
 
 document.getElementById("btn-more-menu")?.addEventListener("click", (e) => {
   e.stopPropagation();
