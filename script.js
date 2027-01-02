@@ -87,6 +87,8 @@ let autoScrollTimer = null;
 let cloudLoaded = { songs: false };
 let pendingCloudSync = false;
 let reportTarget = null;
+let modalHistoryOpen = false;
+let lastBackPressAt = 0;
 
 function ensureFirebaseInit() {
   if (!window.firebase || !FIREBASE_CONFIG.databaseURL.startsWith("https://")) return false;
@@ -206,6 +208,7 @@ let state = {
   highContrast: false,
   lyricsFontSize: 16,
   tourSeen: false,
+  lastSeenNotifs: "",
   sessionUser: null,
   sessionLoginAt: 0
 };
@@ -287,6 +290,7 @@ async function syncUserPrefsToCloud() {
       favorites: state.favorites,
       recentIds: state.recentIds,
       searchHistory: state.searchHistory,
+      lastSeenNotifs: state.lastSeenNotifs || "",
       updatedAt: Date.now()
     });
   } catch {}
@@ -300,6 +304,7 @@ async function loadUserPrefsFromCloud(uid) {
   if (Array.isArray(val.favorites)) state.favorites = val.favorites;
   if (Array.isArray(val.recentIds)) state.recentIds = val.recentIds;
   if (Array.isArray(val.searchHistory)) state.searchHistory = val.searchHistory;
+  if (typeof val.lastSeenNotifs === "string") state.lastSeenNotifs = val.lastSeenNotifs;
   saveState();
 }
 
@@ -362,9 +367,9 @@ async function initState() {
   state.searchHistory ??= [];
   state.suggestTimestamps ??= {};
   state.lyricsFontSize ??= 16;
+  state.lastSeenNotifs ??= "";
   if (!Array.isArray(state.songs) || !state.songs.length) state.songs = DEFAULT_SONGS;
 
-  // Session Timeout check (30 days)
   if (state.sessionUser && state.sessionLoginAt) {
     if (Date.now() - state.sessionLoginAt > AUTH_RULES.SESSION_TTL_MS) {
       state.sessionUser = null;
@@ -391,6 +396,7 @@ async function initState() {
   initKeyboardShortcuts();
   initSystemThemeListener();
   initServiceWorker();
+  initBackButtonHandler();
 
   if (!state.tourSeen) {
     state.tourSeen = true;
@@ -403,6 +409,37 @@ function initServiceWorker() {
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
+}
+
+// ===== BACK BUTTON / HISTORY HANDLER =====
+function initBackButtonHandler() {
+  try {
+    history.replaceState({ lyricnote: "home" }, "", location.href);
+  } catch {}
+
+  window.addEventListener("popstate", (e) => {
+    const anyOpen = document.querySelector(".modal:not(.hidden)");
+    if (anyOpen) {
+      // Modal khula hai -> bas modal band karo (app se bahar mat jao)
+      closeAllModals(true);
+      modalHistoryOpen = false;
+      // Wapas home state push kar do taaki agli back press pe exit logic chale
+      try { history.pushState({ lyricnote: "home" }, "", location.href); } catch {}
+      return;
+    }
+
+    // Koi modal nahi khula -> double back to exit
+    const now = Date.now();
+    if (now - lastBackPressAt < 2000) {
+      // 2 sec ke andar dobara back -> exit allow
+      lastBackPressAt = 0;
+      try { history.back(); } catch {}
+      return;
+    }
+    lastBackPressAt = now;
+    try { history.pushState({ lyricnote: "home" }, "", location.href); } catch {}
+    showToast("Press back again to exit", "info", 2000);
+  });
 }
 
 function renderSkeletonWhileLoading() {
@@ -483,8 +520,8 @@ function renderAll() {
     appealBadge.classList.toggle("hidden", pendingAppeals === 0);
   }
 
-  // Notifications badge (announcement + user status)
-  const notifCount = (state.announcement ? 1 : 0) + (state.featuredSongId ? 1 : 0);
+  const notifKey = `${state.announcement || ""}|${state.featuredSongId || ""}`;
+  const notifCount = (notifKey !== (state.lastSeenNotifs || "") && notifKey !== "|") ? 1 : 0;
   const notifBadge = document.getElementById("notif-badge");
   if (notifBadge) {
     notifBadge.textContent = notifCount;
@@ -499,7 +536,6 @@ function renderAll() {
     banner.classList.add("hidden");
   }
 
-  // Featured Song banner
   const featuredSec = document.getElementById("featured-banner");
   const featuredSong = state.songs.find(s => s.id === state.featuredSongId);
   if (featuredSong) {
@@ -701,7 +737,7 @@ function openArtistModal(artistName) {
         </button>`).join("")
     : `<p class="muted">No songs found.</p>`;
   listEl.querySelectorAll("[data-artist-song]").forEach(btn => btn.onclick = () => {
-    closeAllModals();
+    closeAllModals(true);
     openSong(btn.dataset.artistSong);
   });
   openModal("modal-artist");
@@ -867,16 +903,25 @@ function openModal(id) {
   if (!modal) return;
   modal.classList.remove("hidden");
   if (id === "modal-auth") injectGoogleSignInButton(modal);
+  if (!modalHistoryOpen) {
+    try { history.pushState({ lyricnote: "modal", modalId: id }, "", location.href); } catch {}
+    modalHistoryOpen = true;
+  }
 }
 
-function closeAllModals() {
+function closeAllModals(fromPopstate = false) {
+  const hadOpen = Boolean(document.querySelector(".modal:not(.hidden)"));
   document.querySelectorAll(".modal").forEach(m => m.classList.add("hidden"));
   document.getElementById("note-popover").classList.add("hidden");
   stopAutoScroll();
   document.getElementById("search-history-dropdown")?.classList.add("hidden");
+  if (!fromPopstate && hadOpen && modalHistoryOpen) {
+    modalHistoryOpen = false;
+    try { history.back(); } catch {}
+  }
 }
 
-document.querySelectorAll(".close-modal").forEach(btn => btn.onclick = closeAllModals);
+document.querySelectorAll(".close-modal").forEach(btn => btn.onclick = () => closeAllModals(false));
 
 let searchTimer = null;
 document.getElementById("search-input").addEventListener("input", () => {
@@ -955,7 +1000,6 @@ document.getElementById("btn-open-featured")?.addEventListener("click", () => {
   if (state.featuredSongId) openSong(state.featuredSongId);
 });
 
-// Bulk Actions
 document.getElementById("btn-bulk-clear")?.addEventListener("click", () => {
   bulkSelectedIds.clear();
   renderAll();
@@ -1209,7 +1253,7 @@ document.getElementById("form-report")?.addEventListener("submit", async (e) => 
   saveState();
   await syncReportsToCloud();
   renderAll();
-  closeAllModals();
+  closeAllModals(false);
   showToast("Report submitted to Admin.", "success");
 });
 
@@ -1267,7 +1311,6 @@ function openShareModalForCurrentSong(singleLine = false) {
       payload.quote.split("\n").slice(0, 4).forEach((ql, idx) => ctx.fillText(ql.slice(0, 46), 116, 370 + idx * 54));
       if (payload.noteText) { ctx.fillStyle = theme.sub; ctx.font = "400 25px sans-serif"; ctx.fillText(payload.noteText.slice(0, 72), 116, 630); }
       ctx.fillStyle = theme.sub; ctx.font = "600 20px sans-serif"; ctx.fillText(`LYRICNOTE • ${activeShareTheme.toUpperCase()}`, 116, 800);
-      // Watermark
       ctx.fillStyle = "rgba(255,255,255,0.35)";
       ctx.font = "500 18px sans-serif";
       ctx.fillText("Made with LyricNote", 116, 860);
@@ -1283,13 +1326,18 @@ document.getElementById("btn-share-card").onclick = () => openShareModalForCurre
 document.getElementById("btn-share-selected")?.addEventListener("click", () => openShareModalForCurrentSong(false));
 document.getElementById("btn-single-line-card")?.addEventListener("click", () => openShareModalForCurrentSong(true));
 
-document.getElementById("btn-notifications")?.addEventListener("click", () => {
+document.getElementById("btn-notifications")?.addEventListener("click", async () => {
   const list = document.getElementById("notifications-list");
   const items = [];
   if (state.announcement) items.push(`<div class="admin-card"><strong>📢 Announcement</strong><p>${escapeHtml(state.announcement)}</p></div>`);
   const feat = state.songs.find(s => s.id === state.featuredSongId);
   if (feat) items.push(`<div class="admin-card"><strong>✨ Song of the Day</strong><p>${escapeHtml(feat.title)} — ${escapeHtml(feat.artist)}</p></div>`);
   list.innerHTML = items.length ? items.join("") : `<p class="muted">No new notifications.</p>`;
+
+  state.lastSeenNotifs = `${state.announcement || ""}|${state.featuredSongId || ""}`;
+  saveState();
+  syncUserPrefsToCloud();
+  renderAll();
   openModal("modal-notifications");
 });
 
@@ -1341,7 +1389,7 @@ document.getElementById("form-profile-username")?.addEventListener("submit", asy
   saveState();
   await syncUsersToCloud();
   renderAll();
-  closeAllModals();
+  closeAllModals(false);
   showToast(`Username updated to ${nextName}`, "success");
 });
 
@@ -1363,7 +1411,6 @@ document.getElementById("form-suggest")?.addEventListener("submit", async (e) =>
   const me = getCurrentUser();
   if (!me) return;
 
-  // Rate limit (max 5 per hour)
   const now = Date.now();
   const arr = (state.suggestTimestamps[me.uid] || []).filter(t => now - t < AUTH_RULES.SUGGEST_RATE_WINDOW_MS);
   if (arr.length >= AUTH_RULES.SUGGEST_RATE_MAX) {
@@ -1388,7 +1435,7 @@ document.getElementById("form-suggest")?.addEventListener("submit", async (e) =>
   renderAll();
   e.target.reset();
   setButtonLoading(btn, false);
-  closeAllModals();
+  closeAllModals(false);
   showToast("Suggestion sent to Admin!", "success");
 });
 
@@ -1408,7 +1455,7 @@ document.getElementById("btn-edit-song").onclick = () => {
   document.getElementById("input-song-artist").value = song.artist;
   document.getElementById("input-song-lyrics").value = song.lyrics || "";
   document.getElementById("input-song-notes").value = Object.entries(song.notes || {}).map(([k, v]) => `${k} :: ${v}`).join("\n");
-  closeAllModals();
+  closeAllModals(false);
   openModal("modal-song-form");
 };
 
@@ -1422,7 +1469,7 @@ document.getElementById("btn-delete-song").onclick = async () => {
   addLog(`Deleted song "${song.title}"`);
   saveState();
   await syncSongsToCloud();
-  closeAllModals();
+  closeAllModals(false);
   renderAll();
   showToast(`Deleted "${song.title}"`, "info");
 };
@@ -1451,7 +1498,7 @@ document.getElementById("song-form").onsubmit = async (e) => {
   saveState();
   await syncSongsToCloud();
   setButtonLoading(btn, false);
-  closeAllModals();
+  closeAllModals(false);
   renderAll();
   showToast(id ? "Song updated!" : "Song added!", "success");
 };
@@ -1494,7 +1541,6 @@ function roleForEmail(email) {
   return String(email || "").toLowerCase() === MAIN_ADMIN_EMAIL.toLowerCase() ? "main-admin" : "user";
 }
 
-// ===== SMART USER RECORD (Login + Google duplicate fix) =====
 async function ensureUserRecord(fbUser, username) {
   if (!ensureFirebaseInit() || !firebaseDbInstance) return null;
   const uid = fbUser.uid;
@@ -1507,7 +1553,6 @@ async function ensureUserRecord(fbUser, username) {
 
   let record = state.users.find(u => u.uid === uid);
 
-  // Email match fallback (Google vs Email duplicate merge)
   if (!record && email) {
     const byEmail = state.users.find(u => (u.email || "").toLowerCase() === email);
     if (byEmail) {
@@ -1559,7 +1604,6 @@ async function ensureUserRecord(fbUser, username) {
   return record;
 }
 
-// ===== LOGIN (Email OR Username + Admin fallback) =====
 document.getElementById("form-login").onsubmit = async (e) => {
   e.preventDefault();
   if (!ensureFirebaseInit() || !firebaseAuthInstance) return showAuthMsg("Firebase not initialized.");
@@ -1620,7 +1664,7 @@ document.getElementById("form-login").onsubmit = async (e) => {
     saveState();
     e.target.reset();
     setButtonLoading(btn, false);
-    closeAllModals();
+    closeAllModals(false);
     renderAll();
     showToast(`Welcome, ${state.sessionUser.username}!`, "success");
   } catch (err) {
@@ -1629,7 +1673,6 @@ document.getElementById("form-login").onsubmit = async (e) => {
   }
 };
 
-// ===== SIGN UP =====
 document.getElementById("form-signup").onsubmit = async (e) => {
   e.preventDefault();
   if (!ensureFirebaseInit() || !firebaseAuthInstance) return showAuthMsg("Firebase not initialized.");
@@ -1674,7 +1717,7 @@ document.getElementById("form-signup").onsubmit = async (e) => {
     saveState();
     e.target.reset();
     setButtonLoading(btn, false);
-    closeAllModals();
+    closeAllModals(false);
     renderAll();
     showToast("Account created! Welcome!", "success");
   } catch (err) {
@@ -1700,7 +1743,6 @@ document.getElementById("form-forgot").onsubmit = async (e) => {
   }
 };
 
-// ===== GOOGLE =====
 async function signInWithGoogleLyricNote() {
   if (!ensureFirebaseInit() || !firebaseAuthInstance) throw new Error("Firebase Auth is not available.");
   const provider = new firebase.auth.GoogleAuthProvider();
@@ -1731,11 +1773,10 @@ function injectGoogleSignInButton(modal) {
   form.appendChild(btn);
 }
 
-// ===== APPEAL =====
 document.getElementById("btn-open-appeal")?.addEventListener("click", () => {
   document.getElementById("appeal-msg").classList.add("hidden");
   document.getElementById("form-appeal").reset();
-  closeAllModals();
+  closeAllModals(false);
   openModal("modal-appeal");
 });
 
@@ -1780,7 +1821,6 @@ document.getElementById("form-appeal").onsubmit = async (e) => {
   e.target.reset();
 };
 
-// ===== FORCE PASSWORD =====
 document.getElementById("form-force-pw").onsubmit = async (e) => {
   e.preventDefault();
   const btn = document.getElementById("btn-force-pw-submit");
@@ -1818,7 +1858,7 @@ document.getElementById("form-force-pw").onsubmit = async (e) => {
     saveState();
     e.target.reset();
     setButtonLoading(btn, false);
-    closeAllModals();
+    closeAllModals(false);
     renderAll();
     showToast("Account ready!", "success");
   } catch (err) {
@@ -1827,7 +1867,6 @@ document.getElementById("form-force-pw").onsubmit = async (e) => {
   }
 };
 
-// ===== AUTH STATE =====
 function initFirebaseAuthBridge() {
   if (!ensureFirebaseInit() || !firebaseAuthInstance) return;
   firebaseAuthInstance.onAuthStateChanged(async (fbUser) => {
@@ -1873,7 +1912,6 @@ function initFirebaseAuthBridge() {
   });
 }
 
-// ===== NETWORK STATUS =====
 function initNetworkStatus() {
   const banner = document.getElementById("network-banner");
   const text = document.getElementById("network-text");
@@ -1910,7 +1948,7 @@ function initKeyboardShortcuts() {
 
     if (e.key === "Escape") {
       const anyOpen = document.querySelector(".modal:not(.hidden)");
-      if (anyOpen) closeAllModals();
+      if (anyOpen) closeAllModals(false);
       return;
     }
     if (typing) return;
@@ -1924,7 +1962,6 @@ function initKeyboardShortcuts() {
   });
 }
 
-// ===== CLOUD LIVE SYNC =====
 function initCloudLiveSync() {
   if (!ensureFirebaseInit() || !firebaseDbInstance) return;
 
@@ -1933,7 +1970,6 @@ function initCloudLiveSync() {
     if (!val) { cloudLoaded.songs = true; return; }
     const cloudSongs = asArray(val).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     if (!cloudSongs.length) { cloudLoaded.songs = true; return; }
-    // Conflict detection: agar current open song cloud me change hua
     if (currentSongId && cloudLoaded.songs) {
       const localActive = state.songs.find(s => s.id === currentSongId);
       const cloudActive = cloudSongs.find(s => s.id === currentSongId);
@@ -2035,7 +2071,6 @@ function initCloudLiveSync() {
   });
 }
 
-// ===== ADMIN PANEL =====
 document.getElementById("btn-admin-panel").onclick = () => {
   renderAdminConsole();
   openModal("modal-admin");
@@ -2059,7 +2094,7 @@ document.getElementById("form-announcement").onsubmit = async (e) => {
   saveState();
   await syncPathToCloud("announcement", state.announcement);
   renderAll();
-  closeAllModals();
+  closeAllModals(false);
   showToast("Announcement saved!", "success");
 };
 document.getElementById("btn-clear-announcement").onclick = async () => {
@@ -2076,7 +2111,7 @@ document.getElementById("form-featured-song")?.addEventListener("submit", async 
   saveState();
   await syncPathToCloud("featuredSongId", state.featuredSongId);
   renderAll();
-  closeAllModals();
+  closeAllModals(false);
   showToast("Featured song updated!", "success");
 });
 
@@ -2087,7 +2122,6 @@ function renderAdminConsole() {
   const adminsListEl = document.getElementById("admins-list");
   const logEl = document.getElementById("admin-tab-log");
 
-  // Overview Stats + Duplicates + Reports
   const statsGrid = document.getElementById("admin-stats-grid");
   if (statsGrid) {
     const totalViews = state.songs.reduce((a, s) => a + (s.views || 0), 0);
@@ -2132,7 +2166,6 @@ function renderAdminConsole() {
     });
   }
 
-  // Featured Song select options
   const featSel = document.getElementById("select-featured-song");
   if (featSel) {
     featSel.innerHTML = `<option value="">None</option>` + state.songs.map(s =>
@@ -2334,9 +2367,8 @@ function renderAdminConsole() {
   }
 }
 
-document.getElementById("btn-tour-done")?.addEventListener("click", closeAllModals);
+document.getElementById("btn-tour-done")?.addEventListener("click", () => closeAllModals(false));
 
-// Global error boundary
 window.addEventListener("error", (e) => {
   console.error("Global error:", e.error || e.message);
 });
