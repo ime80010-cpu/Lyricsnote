@@ -88,7 +88,6 @@ let cloudLoaded = { songs: false };
 let pendingCloudSync = false;
 let reportTarget = null;
 let modalHistoryOpen = false;
-let lastBackPressAt = 0;
 let exitArmed = false;
 let exitTimer = null;
 
@@ -991,12 +990,23 @@ function stopAutoScroll() {
 
 function toggleAutoScroll() {
   const body = document.getElementById("song-view-body");
-  if (!body) return;
-  if (autoScrollTimer) { stopAutoScroll(); return; }
+  const card = body?.closest(".modal-card");
+  if (!body && !card) return;
+
+  if (autoScrollTimer) {
+    stopAutoScroll();
+    return;
+  }
   document.getElementById("btn-autoscroll")?.classList.add("active");
   autoScrollTimer = setInterval(() => {
-    body.scrollTop += 1;
-  }, 40);
+    const target = card || body;
+    if (target.scrollHeight > target.clientHeight) {
+      target.scrollTop += 1.5;
+      if (target.scrollTop + target.clientHeight >= target.scrollHeight - 1) {
+        stopAutoScroll();
+      }
+    }
+  }, 35);
 }
 
 async function openSong(id) {
@@ -1043,17 +1053,15 @@ function openModal(id) {
 }
 
 function closeAllModals(fromPopstate = false) {
-  const hadOpen = Boolean(document.querySelector(".modal:not(.hidden)"));
   document.querySelectorAll(".modal").forEach(m => m.classList.add("hidden"));
-  document.getElementById("note-popover").classList.add("hidden");
+  document.getElementById("note-popover")?.classList.add("hidden");
   document.getElementById("more-menu-dropdown")?.classList.add("hidden");
   stopAutoScroll();
   document.getElementById("search-history-dropdown")?.classList.add("hidden");
   const videoBox = document.getElementById("song-video-container");
   if (videoBox) videoBox.innerHTML = "";
-  if (!fromPopstate && hadOpen && modalHistoryOpen) {
+  if (!fromPopstate && modalHistoryOpen) {
     modalHistoryOpen = false;
-    try { history.back(); } catch {}
   }
 }
 
@@ -1680,7 +1688,6 @@ document.getElementById("form-suggest")?.addEventListener("submit", async (e) =>
   showToast("Suggestion sent to Admin!", "success");
 });
 
-// ===== SONG ADD / EDIT FIXED =====
 document.getElementById("btn-add-song").onclick = () => {
   document.getElementById("song-form-title").textContent = "Add Song";
   document.getElementById("edit-song-id").value = "";
@@ -1688,25 +1695,28 @@ document.getElementById("btn-add-song").onclick = () => {
   openModal("modal-song-form");
 };
 
-document.getElementById("btn-edit-song").onclick = () => {
+document.getElementById("btn-edit-song").onclick = (e) => {
+  e.preventDefault();
+  e.stopPropagation();
   let song = state.songs.find(s => s.id === currentSongId);
   if (!song) {
-    const titleText = document.getElementById("view-song-title").textContent.trim();
+    const titleText = document.getElementById("view-song-title")?.textContent?.trim();
     song = state.songs.find(s => (s.title || "").trim() === titleText);
   }
-  if (!song) {
-    showToast("Could not find song to edit. Try refreshing.", "error");
-    return;
-  }
+  if (!song) return showToast("Song not found to edit!", "error");
+
   currentSongId = song.id;
   document.getElementById("song-form-title").textContent = "Edit Song";
   document.getElementById("edit-song-id").value = song.id;
-  document.getElementById("input-song-title").value = song.title;
-  document.getElementById("input-song-artist").value = song.artist;
+  document.getElementById("input-song-title").value = song.title || "";
+  document.getElementById("input-song-artist").value = song.artist || "";
   document.getElementById("input-song-youtube").value = song.youtubeUrl || "";
   document.getElementById("input-song-lyrics").value = song.lyrics || "";
-  document.getElementById("input-song-notes").value = Object.entries(song.notes || {}).map(([k, v]) => `${k} :: ${v}`).join("\n");
-  closeAllModals(false);
+  document.getElementById("input-song-notes").value = Object.entries(song.notes || {})
+    .map(([k, v]) => `${k} :: ${v}`)
+    .join("\n");
+
+  document.getElementById("modal-song-view")?.classList.add("hidden");
   openModal("modal-song-form");
 };
 
@@ -1742,18 +1752,18 @@ document.getElementById("song-form").onsubmit = async (e) => {
   });
 
   if (id) {
-    const s = state.songs.find(x => x.id === id);
-    if (s) {
-      Object.assign(s, { title, artist, youtubeUrl, lyrics, notes });
+    const idx = state.songs.findIndex(x => x.id === id);
+    if (idx !== -1) {
+      state.songs[idx] = { ...state.songs[idx], title, artist, youtubeUrl, lyrics, notes };
       addLog(`Edited song "${title}"`);
     } else {
       state.songs.unshift({ id, title, artist, youtubeUrl, lyrics, notes, views: 0 });
       addLog(`Edited song "${title}"`);
     }
   } else {
-    const dup = state.songs.find(s =>
-      (s.title || "").toLowerCase().trim() === title.toLowerCase() &&
-      (s.artist || "").toLowerCase().trim() === artist.toLowerCase()
+    const dup = state.songs.find(
+      s => (s.title || "").toLowerCase().trim() === title.toLowerCase() &&
+           (s.artist || "").toLowerCase().trim() === artist.toLowerCase()
     );
     if (dup) {
       setButtonLoading(btn, false);
@@ -1762,12 +1772,7 @@ document.getElementById("song-form").onsubmit = async (e) => {
     }
     state.songs.unshift({
       id: "s_" + Date.now() + "_" + Math.floor(Math.random() * 999),
-      title,
-      artist,
-      youtubeUrl,
-      lyrics,
-      notes,
-      views: 0
+      title, artist, youtubeUrl, lyrics, notes, views: 0
     });
     addLog(`Added song "${title}"`);
   }
@@ -1781,7 +1786,6 @@ document.getElementById("song-form").onsubmit = async (e) => {
   showToast(id ? "Song updated!" : "Song added!", "success");
 };
 
-// ===== AUTH =====
 document.getElementById("btn-auth").onclick = async () => {
   if (state.sessionUser) {
     isSigningOutManually = true;
