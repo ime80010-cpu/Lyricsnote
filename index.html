@@ -8,18 +8,15 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body class="glass-on">
-  <!-- Network Status Banner -->
   <div id="network-banner" class="network-banner hidden">
     <span id="network-text">You are offline. Changes will sync when back online.</span>
   </div>
 
-  <!-- Pinned Announcement Banner -->
   <div id="announcement-banner" class="announcement-banner hidden">
     <span id="announcement-text"></span>
     <button id="dismiss-announcement" class="icon-btn" aria-label="Dismiss">&times;</button>
   </div>
 
-  <!-- Top Frosted Bar (Cleaned) -->
   <header class="topbar">
     <div class="brand">
       <span class="brand-dot"></span>
@@ -32,6 +29,7 @@
     </div>
 
     <div class="topbar-actions">
+      <span id="guest-limit-pill" class="guest-limit-pill">Guest: 0/2 free</span>
       <button id="btn-add-song" class="btn-primary hidden">+ Song</button>
       <button id="btn-admin-panel" class="btn-ghost hidden">
         Admin <span id="inbox-badge" class="badge hidden">0</span>
@@ -44,7 +42,6 @@
         <span id="topbar-username">Profile</span>
       </button>
 
-      <!-- More Dropdown Menu -->
       <div class="more-menu-wrap">
         <button id="btn-more-menu" class="btn-ghost" title="More options">⋮ More</button>
         <div id="more-menu-dropdown" class="more-menu-dropdown hidden">
@@ -60,9 +57,7 @@
     </div>
   </header>
 
-  <!-- Main Content -->
   <main class="container">
-    <!-- Song of the Day Banner -->
     <div id="featured-banner" class="featured-banner hidden">
       <div>
         <span class="featured-tag">✨ Song of the Day</span>
@@ -72,7 +67,6 @@
       <button id="btn-open-featured" class="btn-primary">Listen / View</button>
     </div>
 
-    <!-- Most Wanted / Memories Row -->
     <div class="smart-banners-row">
       <div id="memories-banner" class="memories-banner hidden">
         <span id="memories-text"></span>
@@ -81,13 +75,11 @@
       <div id="most-wanted-box" class="most-wanted-box hidden"></div>
     </div>
 
-    <!-- Active Artist Filter Chip -->
     <div id="artist-filter-bar" class="filter-bar hidden">
       <span>Filtered by artist: <strong id="active-artist-name"></strong></span>
       <button id="clear-artist-filter" class="btn-chip-clear">Clear &times;</button>
     </div>
 
-    <!-- Filter + Sort + A-Z Jump Row -->
     <div class="filter-sort-row">
       <div id="filter-chips" class="filter-chips">
         <button class="filter-chip active" data-filter="all">All</button>
@@ -109,7 +101,6 @@
       </div>
     </div>
 
-    <!-- Bulk Actions Bar -->
     <div id="bulk-actions-bar" class="bulk-actions-bar hidden">
       <span id="bulk-selected-count">0 selected</span>
       <div class="form-actions">
@@ -119,19 +110,16 @@
       </div>
     </div>
 
-    <!-- Recently Viewed Strip -->
     <section id="recent-strip-section" class="recent-section hidden">
       <div class="track-list-header"><span>Recently Viewed</span></div>
       <div id="recent-strip" class="recent-strip"></div>
     </section>
 
-    <!-- Stacked Glass Track List -->
     <section id="library-section">
       <div id="song-list-container"></div>
     </section>
   </main>
 
-  <!-- Song Detail / Annotation View Modal (with YouTube Embed) -->
   <div id="modal-song-view" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
       <div class="modal-header">
@@ -165,7 +153,6 @@
         <p class="hint" id="lyrics-hint">Click any line to copy it. Hover or click highlighted lines to read annotations.</p>
         <div id="view-song-lyrics" class="lyrics-view"></div>
 
-        <!-- YouTube Video Section (Genius style) -->
         <div id="song-video-section" class="song-video-section hidden">
           <div class="video-header">
             <strong>🎬 Official Video</strong>
@@ -177,7 +164,6 @@
     </div>
   </div>
 
-  <!-- Add / Edit Song Modal (with YouTube URL field) -->
   <div id="modal-song-form" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-header">
@@ -213,7 +199,21 @@
     </div>
   </div>
 
-  <!-- Auth Modal -->
+  <div id="modal-guest-limit" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Guest Limit Reached 🔒</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <div class="modal-body form-stack">
+        <p class="muted small">You've used your <strong>2 free guest song views</strong>. Sign up or log in to unlock all songs, annotations, videos, and cloud sync!</p>
+        <div class="form-actions">
+          <button id="btn-guest-login" class="btn-primary" style="flex:1;">Sign In / Sign Up</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="modal-auth" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -254,7 +254,6 @@
     </div>
   </div>
 
-  <!-- Force Password Modal -->
   <div id="modal-force-pw" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -271,7 +270,6 @@
     </div>
   </div>
 
-  <!-- Profile Modal with User Stats + Streak -->
   <div id="modal-profile" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -300,7 +298,6 @@
     </div>
   </div>
 
-  <!-- Artist View Modal -->
   <div id="modal-artist" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
       <div class="modal-header">
@@ -316,7 +313,6 @@
     </div>
   </div>
 
-  <!-- Notifications Modal -->
   <div id="modal-notifications" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -327,7 +323,6 @@
     </div>
   </div>
 
-  <!-- Weekly Digest Modal -->
   <div id="modal-digest" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -338,7 +333,6 @@
     </div>
   </div>
 
-  <!-- Memories Modal ("On This Day") -->
   <div id="modal-memories" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -349,7 +343,6 @@
     </div>
   </div>
 
-  <!-- Report Modal -->
   <div id="modal-report" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -364,7 +357,6 @@
     </div>
   </div>
 
-  <!-- Suggestion Modal (with Song Request Upvoting) -->
   <div id="modal-suggest" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -396,7 +388,6 @@
     </div>
   </div>
 
-  <!-- Appeal Modal -->
   <div id="modal-appeal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -413,7 +404,6 @@
     </div>
   </div>
 
-  <!-- Redesigned Admin Panel Modal (Clean Sidebar Layout) -->
   <div id="modal-admin" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-xl admin-console-card">
       <div class="modal-header">
@@ -421,7 +411,6 @@
         <button class="icon-btn close-modal">&times;</button>
       </div>
       <div class="admin-layout">
-        <!-- Vertical Sidebar Tabs -->
         <aside class="admin-sidebar">
           <button class="admin-nav-btn active" data-admin-tab="overview">📊 Overview</button>
           <button class="admin-nav-btn" data-admin-tab="appeals">🛡️ Appeals <span id="appeal-badge" class="badge hidden">0</span></button>
@@ -431,7 +420,6 @@
           <button class="admin-nav-btn" data-admin-tab="notice">📢 Notice &amp; Featured</button>
         </aside>
 
-        <!-- Main Panel Content -->
         <div class="admin-main">
           <div id="admin-tab-overview" class="admin-pane">
             <div id="admin-stats-grid" class="stats-grid"></div>
@@ -480,7 +468,6 @@
     </div>
   </div>
 
-  <!-- Backup / Appearance / Import / Export Modal -->
   <div id="modal-backup" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -531,7 +518,6 @@
     </div>
   </div>
 
-  <!-- Share Card Modal -->
   <div id="modal-share" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -551,7 +537,6 @@
     </div>
   </div>
 
-  <!-- Onboarding Tour Modal -->
   <div id="modal-tour" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -561,20 +546,17 @@
       <div class="modal-body form-stack">
         <p class="muted small">Quick tour — here's how to get the best out of LyricNote:</p>
         <ul class="tour-list">
+          <li><strong>Guest Access:</strong> Bina login ke 2 songs free dekh sakte ho; poora access ke liye Sign Up karo.</li>
           <li><strong>Search &amp; Filter:</strong> Top search bar (<code>/</code> shortcut) ya filter chips se songs dhoondo.</li>
           <li><strong>Annotated Lines:</strong> Highlighted lyric lines pe hover/click karke notes padho.</li>
           <li><strong>Pin &amp; Share:</strong> Song ke andar Pin karo, ya select karke Share Card PNG download karo.</li>
-          <li><strong>YouTube Video:</strong> Song view me neeche official YouTube video bhi dekho/suno.</li>
         </ul>
         <button id="btn-tour-done" class="btn-primary">Got it!</button>
       </div>
     </div>
   </div>
 
-  <!-- Hover Note Popover -->
   <div id="note-popover" class="note-popover hidden"></div>
-
-  <!-- Toast Container -->
   <div id="toast-container" class="toast-container"></div>
 
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
