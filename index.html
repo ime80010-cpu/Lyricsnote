@@ -19,7 +19,7 @@
     <button id="dismiss-announcement" class="icon-btn" aria-label="Dismiss">&times;</button>
   </div>
 
-  <!-- Top Frosted Bar -->
+  <!-- Top Frosted Bar (Cleaned) -->
   <header class="topbar">
     <div class="brand">
       <span class="brand-dot"></span>
@@ -32,8 +32,6 @@
     </div>
 
     <div class="topbar-actions">
-      <button id="btn-random-song" class="btn-ghost" title="Open a random song">🎲 Random</button>
-      <button id="btn-theme" class="btn-ghost" title="Toggle Dark/Light Theme">Theme</button>
       <button id="btn-add-song" class="btn-primary hidden">+ Song</button>
       <button id="btn-admin-panel" class="btn-ghost hidden">
         Admin <span id="inbox-badge" class="badge hidden">0</span>
@@ -41,12 +39,23 @@
       <button id="btn-notifications" class="btn-ghost hidden" title="Notifications">
         🔔 <span id="notif-badge" class="badge hidden">0</span>
       </button>
-      <button id="btn-suggest" class="btn-ghost hidden">Suggest</button>
       <button id="btn-profile" class="btn-ghost hidden">
         <span id="topbar-avatar" class="avatar avatar-sm hidden"></span>
         <span id="topbar-username">Profile</span>
       </button>
-      <button id="btn-backup" class="btn-ghost">Backup</button>
+
+      <!-- More Dropdown Menu -->
+      <div class="more-menu-wrap">
+        <button id="btn-more-menu" class="btn-ghost" title="More options">⋮ More</button>
+        <div id="more-menu-dropdown" class="more-menu-dropdown hidden">
+          <button id="btn-random-song" class="menu-item">🎲 Random Song</button>
+          <button id="btn-theme" class="menu-item">🌓 Toggle Theme</button>
+          <button id="btn-suggest" class="menu-item hidden">💡 Suggest</button>
+          <button id="btn-digest" class="menu-item hidden">📧 Weekly Digest</button>
+          <button id="btn-backup" class="menu-item">🎨 Appearance &amp; Backup</button>
+        </div>
+      </div>
+
       <button id="btn-auth" class="btn-ghost">Login</button>
     </div>
   </header>
@@ -61,6 +70,15 @@
         <span class="muted small" id="featured-artist"></span>
       </div>
       <button id="btn-open-featured" class="btn-primary">Listen / View</button>
+    </div>
+
+    <!-- Most Wanted / Memories Row -->
+    <div class="smart-banners-row">
+      <div id="memories-banner" class="memories-banner hidden">
+        <span id="memories-text"></span>
+        <button id="btn-open-memories" class="btn-ghost" style="padding:4px 10px; font-size:0.76rem;">View</button>
+      </div>
+      <div id="most-wanted-box" class="most-wanted-box hidden"></div>
     </div>
 
     <!-- Active Artist Filter Chip -->
@@ -91,7 +109,7 @@
       </div>
     </div>
 
-    <!-- Bulk Actions Bar (visible when logged in) -->
+    <!-- Bulk Actions Bar -->
     <div id="bulk-actions-bar" class="bulk-actions-bar hidden">
       <span id="bulk-selected-count">0 selected</span>
       <div class="form-actions">
@@ -113,7 +131,7 @@
     </section>
   </main>
 
-  <!-- Song Detail / Annotation View Modal -->
+  <!-- Song Detail / Annotation View Modal (with YouTube Embed) -->
   <div id="modal-song-view" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-lg">
       <div class="modal-header">
@@ -146,11 +164,20 @@
         </div>
         <p class="hint" id="lyrics-hint">Click any line to copy it. Hover or click highlighted lines to read annotations.</p>
         <div id="view-song-lyrics" class="lyrics-view"></div>
+
+        <!-- YouTube Video Section (Genius style) -->
+        <div id="song-video-section" class="song-video-section hidden">
+          <div class="video-header">
+            <strong>🎬 Official Video</strong>
+            <a id="song-video-link" href="#" target="_blank" rel="noopener" class="btn-ghost" style="padding:4px 10px; font-size:0.78rem; text-decoration:none;">Open on YouTube ↗</a>
+          </div>
+          <div id="song-video-container" class="video-embed-wrap"></div>
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- Add / Edit Song Modal -->
+  <!-- Add / Edit Song Modal (with YouTube URL field) -->
   <div id="modal-song-form" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-header">
@@ -166,6 +193,10 @@
         <label>
           Singer Name
           <input type="text" id="input-song-artist" required placeholder="e.g. Arijit Singh" />
+        </label>
+        <label>
+          YouTube Video Link (Optional)
+          <input type="url" id="input-song-youtube" placeholder="https://www.youtube.com/watch?v=..." />
         </label>
         <label>
           Lyrics
@@ -240,7 +271,7 @@
     </div>
   </div>
 
-  <!-- Profile Modal with User Stats -->
+  <!-- Profile Modal with User Stats + Streak -->
   <div id="modal-profile" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -296,6 +327,28 @@
     </div>
   </div>
 
+  <!-- Weekly Digest Modal -->
+  <div id="modal-digest" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>📧 Weekly Digest</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <div class="modal-body" id="digest-content"></div>
+    </div>
+  </div>
+
+  <!-- Memories Modal ("On This Day") -->
+  <div id="modal-memories" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>📅 On This Day — Memories</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <div class="modal-body" id="memories-list"></div>
+    </div>
+  </div>
+
   <!-- Report Modal -->
   <div id="modal-report" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
@@ -311,11 +364,11 @@
     </div>
   </div>
 
-  <!-- Suggestion Modal -->
+  <!-- Suggestion Modal (with Song Request Upvoting) -->
   <div id="modal-suggest" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
-        <h2>Send Suggestion</h2>
+        <h2>Suggestions &amp; Song Requests</h2>
         <button class="icon-btn close-modal">&times;</button>
       </div>
       <form id="form-suggest" class="modal-body form-stack">
@@ -330,9 +383,14 @@
         </label>
         <label>
           Message
-          <textarea id="suggest-message" rows="4" required placeholder="Write your suggestion..."></textarea>
+          <textarea id="suggest-message" rows="4" required placeholder="Write your suggestion or song name + artist..."></textarea>
         </label>
         <button type="submit" class="btn-primary" id="btn-suggest-submit">Submit Suggestion</button>
+        <hr class="divider-hr" />
+        <div class="label-title">Community Song Requests (Upvote)</div>
+        <div id="community-requests-list" class="form-stack"></div>
+        <hr class="divider-hr" />
+        <div class="label-title">My Submissions</div>
         <div id="my-suggestions-list" class="form-stack"></div>
       </form>
     </div>
@@ -355,52 +413,68 @@
     </div>
   </div>
 
-  <!-- Admin Panel Modal -->
+  <!-- Redesigned Admin Panel Modal (Clean Sidebar Layout) -->
   <div id="modal-admin" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-card modal-lg">
+    <div class="modal-card modal-xl admin-console-card">
       <div class="modal-header">
         <h2>Admin Console</h2>
         <button class="icon-btn close-modal">&times;</button>
       </div>
-      <div class="tabs">
-        <button class="tab-btn active" data-admin-tab="overview">Overview</button>
-        <button class="tab-btn" data-admin-tab="appeals">Appeals <span id="appeal-badge" class="badge hidden">0</span></button>
-        <button class="tab-btn" data-admin-tab="suggestions">Suggestions <span id="sug-badge" class="badge hidden">0</span></button>
-        <button class="tab-btn" data-admin-tab="admins">Admins &amp; Roles</button>
-        <button class="tab-btn" data-admin-tab="log">Activity Log</button>
-        <button class="tab-btn" data-admin-tab="notice">Announcement</button>
-      </div>
-      <div class="modal-body">
-        <div id="admin-tab-overview">
-          <div id="admin-stats-grid" class="stats-grid"></div>
-          <div id="duplicate-songs-box" style="margin-top:14px;"></div>
-          <div id="reports-box" style="margin-top:14px;"></div>
-        </div>
-        <div id="admin-tab-appeals" class="hidden"></div>
-        <div id="admin-tab-suggestions" class="hidden"></div>
-        <div id="admin-tab-admins" class="hidden">
-          <div id="admins-list"></div>
-        </div>
-        <div id="admin-tab-log" class="hidden"></div>
-        <div id="admin-tab-notice" class="hidden">
-          <form id="form-announcement" class="form-stack">
-            <label>
-              Pinned Announcement Banner
-              <input type="text" id="input-announcement" placeholder="e.g. New annotations added for classic tracks!" />
-            </label>
-            <div class="form-actions">
-              <button type="submit" class="btn-primary">Save Banner</button>
-              <button type="button" id="btn-clear-announcement" class="btn-ghost">Clear</button>
+      <div class="admin-layout">
+        <!-- Vertical Sidebar Tabs -->
+        <aside class="admin-sidebar">
+          <button class="admin-nav-btn active" data-admin-tab="overview">📊 Overview</button>
+          <button class="admin-nav-btn" data-admin-tab="appeals">🛡️ Appeals <span id="appeal-badge" class="badge hidden">0</span></button>
+          <button class="admin-nav-btn" data-admin-tab="suggestions">💡 Suggestions <span id="sug-badge" class="badge hidden">0</span></button>
+          <button class="admin-nav-btn" data-admin-tab="admins">👥 Users &amp; Roles</button>
+          <button class="admin-nav-btn" data-admin-tab="log">📜 Activity Log</button>
+          <button class="admin-nav-btn" data-admin-tab="notice">📢 Notice &amp; Featured</button>
+        </aside>
+
+        <!-- Main Panel Content -->
+        <div class="admin-main">
+          <div id="admin-tab-overview" class="admin-pane">
+            <div id="admin-stats-grid" class="stats-grid"></div>
+            <div id="reports-box" style="margin-top:16px;"></div>
+            <details class="admin-details" style="margin-top:14px;">
+              <summary>⚠ Duplicate Songs Detector</summary>
+              <div id="duplicate-songs-box" style="margin-top:10px;"></div>
+            </details>
+          </div>
+
+          <div id="admin-tab-appeals" class="admin-pane hidden"></div>
+          <div id="admin-tab-suggestions" class="admin-pane hidden"></div>
+
+          <div id="admin-tab-admins" class="admin-pane hidden">
+            <div class="admin-search-wrap">
+              <input type="search" id="admin-user-search" placeholder="Search users by name or email..." />
             </div>
-          </form>
-          <hr class="divider-hr" />
-          <form id="form-featured-song" class="form-stack">
-            <label>
-              Featured Song (Song of the Day)
-              <select id="select-featured-song"><option value="">None</option></select>
-            </label>
-            <button type="submit" class="btn-primary">Save Featured Song</button>
-          </form>
+            <div id="admins-list"></div>
+          </div>
+
+          <div id="admin-tab-log" class="admin-pane hidden"></div>
+
+          <div id="admin-tab-notice" class="admin-pane hidden">
+            <form id="form-announcement" class="admin-card form-stack">
+              <strong>📢 Pinned Announcement Banner</strong>
+              <label>
+                Announcement Text
+                <input type="text" id="input-announcement" placeholder="e.g. New annotations added for classic tracks!" />
+              </label>
+              <div class="form-actions">
+                <button type="submit" class="btn-primary">Save Banner</button>
+                <button type="button" id="btn-clear-announcement" class="btn-ghost">Clear</button>
+              </div>
+            </form>
+            <form id="form-featured-song" class="admin-card form-stack" style="margin-top:14px;">
+              <strong>✨ Featured Song (Song of the Day)</strong>
+              <label>
+                Select Song
+                <select id="select-featured-song"><option value="">None</option></select>
+              </label>
+              <button type="submit" class="btn-primary">Save Featured Song</button>
+            </form>
+          </div>
         </div>
       </div>
     </div>
@@ -490,7 +564,7 @@
           <li><strong>Search &amp; Filter:</strong> Top search bar (<code>/</code> shortcut) ya filter chips se songs dhoondo.</li>
           <li><strong>Annotated Lines:</strong> Highlighted lyric lines pe hover/click karke notes padho.</li>
           <li><strong>Pin &amp; Share:</strong> Song ke andar Pin karo, ya select karke Share Card PNG download karo.</li>
-          <li><strong>Reactions &amp; Reports:</strong> Annotated lines pe react karo ya galat content report karo.</li>
+          <li><strong>YouTube Video:</strong> Song view me neeche official YouTube video bhi dekho/suno.</li>
         </ul>
         <button id="btn-tour-done" class="btn-primary">Got it!</button>
       </div>
