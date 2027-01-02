@@ -4,9 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LyricNote — Annotated Lyrics</title>
+  <link rel="manifest" href="manifest.json" />
   <link rel="stylesheet" href="style.css" />
 </head>
-<body>
+<body class="glass-on">
   <!-- Network Status Banner -->
   <div id="network-banner" class="network-banner hidden">
     <span id="network-text">You are offline. Changes will sync when back online.</span>
@@ -27,13 +28,18 @@
 
     <div class="search-wrap">
       <input type="search" id="search-input" placeholder="Search songs, artists, lyrics, or notes... (Press /)" autocomplete="off" />
+      <div id="search-history-dropdown" class="search-history-dropdown hidden"></div>
     </div>
 
     <div class="topbar-actions">
+      <button id="btn-random-song" class="btn-ghost" title="Open a random song">🎲 Random</button>
       <button id="btn-theme" class="btn-ghost" title="Toggle Dark/Light Theme">Theme</button>
       <button id="btn-add-song" class="btn-primary hidden">+ Song</button>
       <button id="btn-admin-panel" class="btn-ghost hidden">
         Admin <span id="inbox-badge" class="badge hidden">0</span>
+      </button>
+      <button id="btn-notifications" class="btn-ghost hidden" title="Notifications">
+        🔔 <span id="notif-badge" class="badge hidden">0</span>
       </button>
       <button id="btn-suggest" class="btn-ghost hidden">Suggest</button>
       <button id="btn-profile" class="btn-ghost hidden">
@@ -47,13 +53,23 @@
 
   <!-- Main Content -->
   <main class="container">
+    <!-- Song of the Day Banner -->
+    <div id="featured-banner" class="featured-banner hidden">
+      <div>
+        <span class="featured-tag">✨ Song of the Day</span>
+        <strong id="featured-title"></strong>
+        <span class="muted small" id="featured-artist"></span>
+      </div>
+      <button id="btn-open-featured" class="btn-primary">Listen / View</button>
+    </div>
+
     <!-- Active Artist Filter Chip -->
     <div id="artist-filter-bar" class="filter-bar hidden">
       <span>Filtered by artist: <strong id="active-artist-name"></strong></span>
       <button id="clear-artist-filter" class="btn-chip-clear">Clear &times;</button>
     </div>
 
-    <!-- Filter + Sort Row -->
+    <!-- Filter + Sort + A-Z Jump Row -->
     <div class="filter-sort-row">
       <div id="filter-chips" class="filter-chips">
         <button class="filter-chip active" data-filter="all">All</button>
@@ -62,7 +78,9 @@
         <button class="filter-chip" data-filter="hasLyrics">Has Lyrics</button>
       </div>
       <div class="sort-wrap">
-        <label for="sort-select" class="sort-label">Sort</label>
+        <select id="az-jump-select" class="sort-select" title="Jump to letter">
+          <option value="">A-Z Jump</option>
+        </select>
         <select id="sort-select" class="sort-select">
           <option value="az">A-Z</option>
           <option value="za">Z-A</option>
@@ -70,6 +88,16 @@
           <option value="recent">Recently Added</option>
           <option value="trending">Trending</option>
         </select>
+      </div>
+    </div>
+
+    <!-- Bulk Actions Bar (visible when logged in) -->
+    <div id="bulk-actions-bar" class="bulk-actions-bar hidden">
+      <span id="bulk-selected-count">0 selected</span>
+      <div class="form-actions">
+        <button id="btn-bulk-pin" class="btn-ghost">Pin Selected</button>
+        <button id="btn-bulk-delete" class="btn-danger hidden">Delete Selected</button>
+        <button id="btn-bulk-clear" class="btn-ghost">Clear</button>
       </div>
     </div>
 
@@ -97,19 +125,22 @@
           <button id="btn-copy-lyrics" class="btn-ghost" title="Copy full lyrics">Copy Lyrics</button>
           <button id="btn-text-minus" class="btn-ghost" title="Smaller text">A-</button>
           <button id="btn-text-plus" class="btn-ghost" title="Larger text">A+</button>
+          <button id="btn-autoscroll" class="btn-ghost" title="Auto scroll lyrics">Auto-Scroll</button>
           <button id="btn-select-lines" class="btn-ghost">Select Lines</button>
           <button id="btn-pin-song" class="btn-ghost">Pin</button>
           <button id="btn-share-card" class="btn-ghost">Share Card</button>
+          <button id="btn-report-song" class="btn-ghost" title="Report song">Report</button>
           <button id="btn-edit-song" class="btn-ghost hidden">Edit</button>
           <button id="btn-delete-song" class="btn-danger hidden">Delete</button>
           <button class="icon-btn close-modal">&times;</button>
         </div>
       </div>
-      <div class="modal-body">
+      <div class="modal-body" id="song-view-body">
         <div id="selection-toolbar" class="selection-toolbar hidden">
           <span id="selection-count">0 lines selected (max 4)</span>
           <div class="form-actions">
             <button id="btn-share-selected" class="btn-primary">Card from Selection</button>
+            <button id="btn-single-line-card" class="btn-ghost">1-Line Quote Card</button>
             <button id="btn-clear-selection" class="btn-ghost">Clear</button>
           </div>
         </div>
@@ -192,7 +223,7 @@
     </div>
   </div>
 
-  <!-- Force Username + Password Modal -->
+  <!-- Force Password Modal -->
   <div id="modal-force-pw" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -209,7 +240,7 @@
     </div>
   </div>
 
-  <!-- Profile Modal -->
+  <!-- Profile Modal with User Stats -->
   <div id="modal-profile" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -224,6 +255,7 @@
             <div class="muted small" id="profile-email"></div>
           </div>
         </div>
+        <div id="profile-stats" class="profile-stats"></div>
         <hr class="divider-hr" />
         <form id="form-profile-username" class="form-stack">
           <label>
@@ -234,6 +266,48 @@
           <button type="submit" class="btn-primary" id="btn-save-username">Save Username</button>
         </form>
       </div>
+    </div>
+  </div>
+
+  <!-- Artist View Modal -->
+  <div id="modal-artist" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="artist-modal-name"></h2>
+          <p class="muted small" id="artist-modal-count"></p>
+        </div>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="artist-songs-list" class="form-stack"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Notifications Modal -->
+  <div id="modal-notifications" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Notifications</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <div class="modal-body" id="notifications-list"></div>
+    </div>
+  </div>
+
+  <!-- Report Modal -->
+  <div id="modal-report" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Report Content</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <form id="form-report" class="modal-body form-stack">
+        <p class="muted small" id="report-target-label"></p>
+        <label>Reason <textarea id="report-reason" rows="4" required placeholder="What's wrong with this song or annotation?"></textarea></label>
+        <button type="submit" class="btn-primary">Submit Report</button>
+      </form>
     </div>
   </div>
 
@@ -289,14 +363,20 @@
         <button class="icon-btn close-modal">&times;</button>
       </div>
       <div class="tabs">
-        <button class="tab-btn active" data-admin-tab="appeals">Appeals <span id="appeal-badge" class="badge hidden">0</span></button>
+        <button class="tab-btn active" data-admin-tab="overview">Overview</button>
+        <button class="tab-btn" data-admin-tab="appeals">Appeals <span id="appeal-badge" class="badge hidden">0</span></button>
         <button class="tab-btn" data-admin-tab="suggestions">Suggestions <span id="sug-badge" class="badge hidden">0</span></button>
         <button class="tab-btn" data-admin-tab="admins">Admins &amp; Roles</button>
         <button class="tab-btn" data-admin-tab="log">Activity Log</button>
         <button class="tab-btn" data-admin-tab="notice">Announcement</button>
       </div>
       <div class="modal-body">
-        <div id="admin-tab-appeals"></div>
+        <div id="admin-tab-overview">
+          <div id="admin-stats-grid" class="stats-grid"></div>
+          <div id="duplicate-songs-box" style="margin-top:14px;"></div>
+          <div id="reports-box" style="margin-top:14px;"></div>
+        </div>
+        <div id="admin-tab-appeals" class="hidden"></div>
         <div id="admin-tab-suggestions" class="hidden"></div>
         <div id="admin-tab-admins" class="hidden">
           <div id="admins-list"></div>
@@ -313,12 +393,20 @@
               <button type="button" id="btn-clear-announcement" class="btn-ghost">Clear</button>
             </div>
           </form>
+          <hr class="divider-hr" />
+          <form id="form-featured-song" class="form-stack">
+            <label>
+              Featured Song (Song of the Day)
+              <select id="select-featured-song"><option value="">None</option></select>
+            </label>
+            <button type="submit" class="btn-primary">Save Featured Song</button>
+          </form>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Backup Modal -->
+  <!-- Backup / Appearance / Import / Export Modal -->
   <div id="modal-backup" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-sm">
       <div class="modal-header">
@@ -342,19 +430,28 @@
             <button class="swatch" data-accent="#a78bfa" style="background:#a78bfa;"></button>
             <button class="swatch" data-accent="#34d399" style="background:#34d399;"></button>
             <button class="swatch" data-accent="#fb7185" style="background:#fb7185;"></button>
+            <input type="color" id="custom-accent-picker" value="#60a5fa" title="Custom accent color" class="color-picker" />
           </div>
+        </div>
+        <div class="perm-toggles">
+          <label><input type="checkbox" id="toggle-glass" checked /> Glassmorphism Blur</label>
+          <label><input type="checkbox" id="toggle-contrast" /> High Contrast Mode</label>
         </div>
         <hr class="divider-hr" />
         <div class="form-actions">
           <button id="btn-export-json" class="btn-primary">Export Backup (JSON)</button>
+          <button id="btn-export-csv" class="btn-ghost">Export Songs (CSV)</button>
           <label class="btn-ghost file-label">
-            Import Backup
+            Import JSON
             <input type="file" id="input-import-json" accept="application/json" hidden />
+          </label>
+          <label class="btn-ghost file-label">
+            Bulk Import CSV/JSON
+            <input type="file" id="input-bulk-import" accept=".json,.csv,text/csv,application/json" hidden />
           </label>
         </div>
         <div class="sync-warning-note">
           Note: Data and accounts sync to the cloud when Firebase is available; otherwise they stay local in this browser.
-          Use <strong>Export Backup</strong> for a local JSON copy on another device.
         </div>
       </div>
     </div>
@@ -376,6 +473,26 @@
         </div>
         <div id="share-card-preview" class="share-card theme-midnight"></div>
         <button id="btn-download-share-png" class="btn-primary">Download PNG</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Onboarding Tour Modal -->
+  <div id="modal-tour" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Welcome to LyricNote! ✨</h2>
+        <button class="icon-btn close-modal">&times;</button>
+      </div>
+      <div class="modal-body form-stack">
+        <p class="muted small">Quick tour — here's how to get the best out of LyricNote:</p>
+        <ul class="tour-list">
+          <li><strong>Search &amp; Filter:</strong> Top search bar (<code>/</code> shortcut) ya filter chips se songs dhoondo.</li>
+          <li><strong>Annotated Lines:</strong> Highlighted lyric lines pe hover/click karke notes padho.</li>
+          <li><strong>Pin &amp; Share:</strong> Song ke andar Pin karo, ya select karke Share Card PNG download karo.</li>
+          <li><strong>Reactions &amp; Reports:</strong> Annotated lines pe react karo ya galat content report karo.</li>
+        </ul>
+        <button id="btn-tour-done" class="btn-primary">Got it!</button>
       </div>
     </div>
   </div>
