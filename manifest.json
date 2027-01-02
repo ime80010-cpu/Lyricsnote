@@ -1,8 +1,29 @@
 {
-  "name": "Lyrics Bank",
-  "short_name": "LyricsBank",
+  "id": "/lyricnote/",
+  "name": "LyricNote — Annotated Lyrics",
+  "short_name": "LyricNote",
+  "description": "Annotated lyrics app with line-by-line notes, YouTube video sync, and share cards.",
   "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#0b1020",
-  "theme_color": "#60a5fa"
+  "theme_color": "#60a5fa",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["music", "entertainment", "utilities"],
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
 }
