@@ -1,4 +1,4 @@
-const STORAGE_KEY = "lyricnote_state_v11";
+const STORAGE_KEY = "lyricnote_state_v12";
 const SONGS_DATA_URL = "./songs-data.json";
 const MAIN_ADMIN_EMAIL = "ime80010@gmail.com";
 
@@ -89,6 +89,8 @@ let pendingCloudSync = false;
 let reportTarget = null;
 let modalHistoryOpen = false;
 let lastBackPressAt = 0;
+let exitArmed = false;
+let exitTimer = null;
 
 function ensureFirebaseInit() {
   if (!window.firebase || !FIREBASE_CONFIG.databaseURL.startsWith("https://")) return false;
@@ -184,6 +186,19 @@ function avatarColor(name = "") {
   return palette[h % palette.length];
 }
 
+// YouTube URL parser -> embed ID
+function extractYouTubeId(url = "") {
+  const s = String(url).trim();
+  if (!s) return "";
+  const m = s.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+  return m ? m[1] : "";
+}
+
+function dateKeyLocal(ts) {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 let state = {
   songs: DEFAULT_SONGS,
   users: [],
@@ -209,6 +224,8 @@ let state = {
   lyricsFontSize: 16,
   tourSeen: false,
   lastSeenNotifs: "",
+  streakCount: 1,
+  lastStreakDate: "",
   sessionUser: null,
   sessionLoginAt: 0
 };
@@ -224,6 +241,7 @@ let activeSort = "az";
 let pendingGoogleUser = null;
 let lastDeletedSong = null;
 let bulkSelectedIds = new Set();
+let adminUserSearchQuery = "";
 
 function saveState() {
   try {
@@ -291,6 +309,8 @@ async function syncUserPrefsToCloud() {
       recentIds: state.recentIds,
       searchHistory: state.searchHistory,
       lastSeenNotifs: state.lastSeenNotifs || "",
+      streakCount: state.streakCount || 1,
+      lastStreakDate: state.lastStreakDate || "",
       updatedAt: Date.now()
     });
   } catch {}
@@ -305,6 +325,8 @@ async function loadUserPrefsFromCloud(uid) {
   if (Array.isArray(val.recentIds)) state.recentIds = val.recentIds;
   if (Array.isArray(val.searchHistory)) state.searchHistory = val.searchHistory;
   if (typeof val.lastSeenNotifs === "string") state.lastSeenNotifs = val.lastSeenNotifs;
+  if (typeof val.streakCount === "number") state.streakCount = val.streakCount;
+  if (typeof val.lastStreakDate === "string") state.lastStreakDate = val.lastStreakDate;
   saveState();
 }
 
@@ -349,6 +371,24 @@ function detectSystemTheme() {
   } catch { return "dark"; }
 }
 
+function updateStreakOnOpen() {
+  const today = dateKeyLocal(Date.now());
+  const last = state.lastStreakDate || "";
+  if (last === today) return;
+  if (last) {
+    const lastDate = new Date(last + "T00:00:00");
+    const todayDate = new Date(today + "T00:00:00");
+    const diffDays = Math.round((todayDate - lastDate) / (24 * 60 * 60 * 1000));
+    if (diffDays === 1) state.streakCount = (state.streakCount || 1) + 1;
+    else state.streakCount = 1;
+  } else {
+    state.streakCount = 1;
+  }
+  state.lastStreakDate = today;
+  saveState();
+  if (state.sessionUser?.uid) syncUserPrefsToCloud();
+}
+
 async function initState() {
   const saved = localStorage.getItem(STORAGE_KEY);
   if (saved) {
@@ -368,7 +408,11 @@ async function initState() {
   state.suggestTimestamps ??= {};
   state.lyricsFontSize ??= 16;
   state.lastSeenNotifs ??= "";
+  state.streakCount ??= 1;
+  state.lastStreakDate ??= "";
   if (!Array.isArray(state.songs) || !state.songs.length) state.songs = DEFAULT_SONGS;
+
+  updateStreakOnOpen();
 
   if (state.sessionUser && state.sessionLoginAt) {
     if (Date.now() - state.sessionLoginAt > AUTH_RULES.SESSION_TTL_MS) {
@@ -411,34 +455,34 @@ function initServiceWorker() {
   }
 }
 
-// ===== BACK BUTTON / HISTORY HANDLER =====
+function armExitGuard() {
+  try { history.pushState({ lyricnote: "guard" }, "", location.href); } catch {}
+}
+
 function initBackButtonHandler() {
   try {
     history.replaceState({ lyricnote: "home" }, "", location.href);
+    history.pushState({ lyricnote: "guard" }, "", location.href);
   } catch {}
 
-  window.addEventListener("popstate", (e) => {
+  window.addEventListener("popstate", () => {
     const anyOpen = document.querySelector(".modal:not(.hidden)");
     if (anyOpen) {
-      // Modal khula hai -> bas modal band karo (app se bahar mat jao)
       closeAllModals(true);
-      modalHistoryOpen = false;
-      // Wapas home state push kar do taaki agli back press pe exit logic chale
-      try { history.pushState({ lyricnote: "home" }, "", location.href); } catch {}
+      armExitGuard();
       return;
     }
-
-    // Koi modal nahi khula -> double back to exit
-    const now = Date.now();
-    if (now - lastBackPressAt < 2000) {
-      // 2 sec ke andar dobara back -> exit allow
-      lastBackPressAt = 0;
-      try { history.back(); } catch {}
-      return;
+    if (!exitArmed) {
+      exitArmed = true;
+      armExitGuard();
+      showToast("Press back again to exit", "info", 2000);
+      clearTimeout(exitTimer);
+      exitTimer = setTimeout(() => { exitArmed = false; }, 2000);
+    } else {
+      exitArmed = false;
+      clearTimeout(exitTimer);
+      history.back();
     }
-    lastBackPressAt = now;
-    try { history.pushState({ lyricnote: "home" }, "", location.href); } catch {}
-    showToast("Press back again to exit", "info", 2000);
   });
 }
 
@@ -482,6 +526,38 @@ function getCurrentUser() {
   return matched || { ...state.sessionUser, permissions: defaultPermissions(state.sessionUser.role || "user") };
 }
 
+function computeMostWantedRequests() {
+  const reqs = state.suggestions.filter(s => s.type === "Song Request" && s.status === "Pending");
+  const map = new Map();
+  reqs.forEach(r => {
+    const key = r.message.trim().toLowerCase();
+    if (!key) return;
+    if (!map.has(key)) map.set(key, { message: r.message.trim(), count: 0, ids: [] });
+    const item = map.get(key);
+    item.count++;
+    item.ids.push(r.id);
+  });
+  return [...map.values()].sort((a, b) => b.count - a.count).slice(0, 3);
+}
+
+function computeMemories() {
+  const now = Date.now();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const memories = [];
+  state.songs.forEach(s => {
+    const ts = songTimestamp(s.id);
+    if (!ts) return;
+    const diffDays = Math.round((now - ts) / dayMs);
+    if (diffDays === 30 || diffDays === 365) {
+      memories.push({
+        type: diffDays === 365 ? "1 year ago" : "1 month ago",
+        song: s
+      });
+    }
+  });
+  return memories;
+}
+
 function renderAll() {
   const user = getCurrentUser();
   const canSongs = hasPermission(user, "manageSongs");
@@ -492,6 +568,7 @@ function renderAll() {
   document.getElementById("btn-admin-panel").classList.toggle("hidden", !canAdminConsole);
   document.getElementById("btn-notifications")?.classList.toggle("hidden", !user);
   document.getElementById("btn-suggest")?.classList.toggle("hidden", !user);
+  document.getElementById("btn-digest")?.classList.toggle("hidden", !user);
   const profileBtn = document.getElementById("btn-profile");
   profileBtn?.classList.toggle("hidden", !user);
   if (user) {
@@ -544,6 +621,32 @@ function renderAll() {
     featuredSec.classList.remove("hidden");
   } else {
     featuredSec.classList.add("hidden");
+  }
+
+  // Memories Banner
+  const memBanner = document.getElementById("memories-banner");
+  const memories = computeMemories();
+  if (memBanner) {
+    if (memories.length) {
+      document.getElementById("memories-text").textContent = `📅 On This Day: "${memories[0].song.title}" (${memories[0].type})`;
+      memBanner.classList.remove("hidden");
+    } else {
+      memBanner.classList.add("hidden");
+    }
+  }
+
+  // Most Wanted Song Requests
+  const mwBox = document.getElementById("most-wanted-box");
+  const wanted = computeMostWantedRequests();
+  if (mwBox) {
+    if (wanted.length) {
+      mwBox.innerHTML = `<span class="muted small">🗳️ Most Wanted:</span> ` + wanted.map(w =>
+        `<span class="wanted-pill">${escapeHtml(w.message)} (${w.count})</span>`
+      ).join("");
+      mwBox.classList.remove("hidden");
+    } else {
+      mwBox.classList.add("hidden");
+    }
   }
 
   const filterBar = document.getElementById("artist-filter-bar");
@@ -672,13 +775,14 @@ function renderSongList() {
         const snippet = findSnippet(song, q);
         const views = song.views || 0;
         const isChecked = bulkSelectedIds.has(song.id);
+        const hasVideo = Boolean(extractYouTubeId(song.youtubeUrl));
         return `
         <div class="song-row" role="listitem" data-id="${song.id}" draggable="true" tabindex="0">
           <label class="bulk-check-wrap" onclick="event.stopPropagation()">
             <input type="checkbox" class="bulk-check" data-bulk-id="${song.id}" ${isChecked ? "checked" : ""} />
           </label>
           <div class="song-meta-stack">
-            <span class="song-title">${highlightMatch(song.title, q)}</span>
+            <span class="song-title">${hasVideo ? `<span class="video-dot" title="YouTube video available">▶️</span> ` : ""}${highlightMatch(song.title, q)}</span>
             <span class="song-artist" data-artist="${escapeHtml(song.artist)}" title="Open artist view">${highlightMatch(song.artist, q)}</span>
             ${snippet ? `<span class="search-snippet">${highlightMatch(snippet, q)}</span>` : ""}
           </div>
@@ -852,6 +956,22 @@ function renderSongLyrics(song) {
   });
 }
 
+function renderSongVideo(song) {
+  const section = document.getElementById("song-video-section");
+  const container = document.getElementById("song-video-container");
+  const linkEl = document.getElementById("song-video-link");
+  if (!section || !container) return;
+  const ytId = extractYouTubeId(song.youtubeUrl || "");
+  if (!ytId) {
+    section.classList.add("hidden");
+    container.innerHTML = "";
+    return;
+  }
+  section.classList.remove("hidden");
+  linkEl.href = `https://www.youtube.com/watch?v=${ytId}`;
+  container.innerHTML = `<iframe src="https://www.youtube.com/embed/${ytId}" title="Official Video" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe>`;
+}
+
 function stopAutoScroll() {
   if (autoScrollTimer) { clearInterval(autoScrollTimer); autoScrollTimer = null; }
   document.getElementById("btn-autoscroll")?.classList.remove("active");
@@ -895,6 +1015,7 @@ async function openSong(id) {
   document.getElementById("btn-delete-song").classList.toggle("hidden", !canEdit);
 
   renderSongLyrics(song);
+  renderSongVideo(song);
   openModal("modal-song-view");
 }
 
@@ -913,8 +1034,11 @@ function closeAllModals(fromPopstate = false) {
   const hadOpen = Boolean(document.querySelector(".modal:not(.hidden)"));
   document.querySelectorAll(".modal").forEach(m => m.classList.add("hidden"));
   document.getElementById("note-popover").classList.add("hidden");
+  document.getElementById("more-menu-dropdown")?.classList.add("hidden");
   stopAutoScroll();
   document.getElementById("search-history-dropdown")?.classList.add("hidden");
+  const videoBox = document.getElementById("song-video-container");
+  if (videoBox) videoBox.innerHTML = "";
   if (!fromPopstate && hadOpen && modalHistoryOpen) {
     modalHistoryOpen = false;
     try { history.back(); } catch {}
@@ -922,6 +1046,17 @@ function closeAllModals(fromPopstate = false) {
 }
 
 document.querySelectorAll(".close-modal").forEach(btn => btn.onclick = () => closeAllModals(false));
+
+// More menu toggle
+document.getElementById("btn-more-menu")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  document.getElementById("more-menu-dropdown")?.classList.toggle("hidden");
+});
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".more-menu-wrap")) {
+    document.getElementById("more-menu-dropdown")?.classList.add("hidden");
+  }
+});
 
 let searchTimer = null;
 document.getElementById("search-input").addEventListener("input", () => {
@@ -951,12 +1086,6 @@ document.getElementById("search-input").addEventListener("keydown", (e) => {
       saveState();
       syncUserPrefsToCloud();
     }
-    document.getElementById("search-history-dropdown")?.classList.add("hidden");
-  }
-});
-
-document.addEventListener("click", (e) => {
-  if (!e.target.closest(".search-wrap")) {
     document.getElementById("search-history-dropdown")?.classList.add("hidden");
   }
 });
@@ -993,11 +1122,61 @@ document.getElementById("az-jump-select").onchange = (e) => {
 document.getElementById("btn-random-song").onclick = () => {
   if (!state.songs.length) return;
   const random = state.songs[Math.floor(Math.random() * state.songs.length)];
+  document.getElementById("more-menu-dropdown")?.classList.add("hidden");
   openSong(random.id);
 };
 
 document.getElementById("btn-open-featured")?.addEventListener("click", () => {
   if (state.featuredSongId) openSong(state.featuredSongId);
+});
+
+// Memories Modal
+document.getElementById("btn-open-memories")?.addEventListener("click", () => {
+  const list = document.getElementById("memories-list");
+  const memories = computeMemories();
+  list.innerHTML = memories.length
+    ? memories.map(m => `
+        <div class="admin-card">
+          <span class="muted small">${escapeHtml(m.type)}</span>
+          <div><strong>${escapeHtml(m.song.title)}</strong> — ${escapeHtml(m.song.artist)}</div>
+          <button class="btn-primary" data-mem-open="${m.song.id}" style="margin-top:8px;">Open Song</button>
+        </div>`).join("")
+    : `<p class="muted">No memories from 1 month / 1 year ago today.</p>`;
+  list.querySelectorAll("[data-mem-open]").forEach(b => b.onclick = () => {
+    closeAllModals(true);
+    openSong(b.dataset.memOpen);
+  });
+  openModal("modal-memories");
+});
+
+// Weekly Digest Modal
+document.getElementById("btn-digest")?.addEventListener("click", () => {
+  document.getElementById("more-menu-dropdown")?.classList.add("hidden");
+  const now = Date.now();
+  const weekMs = 7 * 24 * 60 * 60 * 1000;
+  const newSongs = state.songs.filter(s => (now - songTimestamp(s.id)) < weekMs && songTimestamp(s.id) > 0);
+  const topViewed = [...state.songs].sort((a, b) => (b.views || 0) - (a.views || 0)).slice(0, 3);
+  const me = getCurrentUser();
+  const mySuggestions = state.suggestions.filter(s => s.username === me?.username);
+  const el = document.getElementById("digest-content");
+  el.innerHTML = `
+    <div class="admin-card">
+      <strong>🔥 Your Streak</strong>
+      <p>${state.streakCount || 1} day${(state.streakCount || 1) === 1 ? "" : "s"} in a row! Keep it up.</p>
+    </div>
+    <div class="admin-card">
+      <strong>🎵 New This Week</strong>
+      <p>${newSongs.length} song${newSongs.length === 1 ? "" : "s"} added in last 7 days.</p>
+    </div>
+    <div class="admin-card">
+      <strong>🔥 Top Viewed Songs</strong>
+      ${topViewed.map(s => `<div class="small" style="margin-top:4px;">• ${escapeHtml(s.title)} (${s.views || 0} views)</div>`).join("")}
+    </div>
+    <div class="admin-card">
+      <strong>💡 Your Suggestions</strong>
+      <p>${mySuggestions.length} submitted (${mySuggestions.filter(s => s.status === "Pending").length} pending).</p>
+    </div>`;
+  openModal("modal-digest");
 });
 
 document.getElementById("btn-bulk-clear")?.addEventListener("click", () => {
@@ -1034,9 +1213,13 @@ document.getElementById("btn-theme").onclick = () => {
   state.theme = state.theme === "dark" ? "light" : "dark";
   applyAppearance();
   saveState();
+  document.getElementById("more-menu-dropdown")?.classList.add("hidden");
 };
 
-document.getElementById("btn-backup").onclick = () => openModal("modal-backup");
+document.getElementById("btn-backup").onclick = () => {
+  document.getElementById("more-menu-dropdown")?.classList.add("hidden");
+  openModal("modal-backup");
+};
 document.querySelectorAll("[data-bg]").forEach(btn => btn.onclick = () => {
   state.bgPreset = btn.dataset.bg;
   applyAppearance();
@@ -1077,11 +1260,12 @@ document.getElementById("btn-export-json").onclick = () => {
 };
 
 document.getElementById("btn-export-csv")?.addEventListener("click", () => {
-  const rows = [["Title", "Artist", "Views", "Annotated", "HasLyrics"]];
+  const rows = [["Title", "Artist", "YouTube", "Views", "Annotated", "HasLyrics"]];
   state.songs.forEach(s => {
     rows.push([
       `"${(s.title || "").replace(/"/g, '""')}"`,
       `"${(s.artist || "").replace(/"/g, '""')}"`,
+      `"${(s.youtubeUrl || "").replace(/"/g, '""')}"`,
       s.views || 0,
       Object.keys(s.notes || {}).length > 0 ? "Yes" : "No",
       (s.lyrics || "").trim() ? "Yes" : "No"
@@ -1126,6 +1310,7 @@ document.getElementById("input-bulk-import")?.addEventListener("change", (e) => 
             artist: s.artist || "Unknown",
             lyrics: s.lyrics || "",
             notes: s.notes || {},
+            youtubeUrl: s.youtubeUrl || "",
             views: s.views || 0
           });
           imported++;
@@ -1145,6 +1330,7 @@ document.getElementById("input-bulk-import")?.addEventListener("change", (e) => 
             artist: artist || "Unknown",
             lyrics,
             notes: {},
+            youtubeUrl: "",
             views: 0
           });
           imported++;
@@ -1332,6 +1518,8 @@ document.getElementById("btn-notifications")?.addEventListener("click", async ()
   if (state.announcement) items.push(`<div class="admin-card"><strong>📢 Announcement</strong><p>${escapeHtml(state.announcement)}</p></div>`);
   const feat = state.songs.find(s => s.id === state.featuredSongId);
   if (feat) items.push(`<div class="admin-card"><strong>✨ Song of the Day</strong><p>${escapeHtml(feat.title)} — ${escapeHtml(feat.artist)}</p></div>`);
+  const memories = computeMemories();
+  if (memories.length) items.push(`<div class="admin-card"><strong>📅 On This Day</strong><p>"${escapeHtml(memories[0].song.title)}" (${escapeHtml(memories[0].type)})</p></div>`);
   list.innerHTML = items.length ? items.join("") : `<p class="muted">No new notifications.</p>`;
 
   state.lastSeenNotifs = `${state.announcement || ""}|${state.featuredSongId || ""}`;
@@ -1356,8 +1544,8 @@ document.getElementById("btn-profile")?.addEventListener("click", () => {
   if (statsEl) {
     const joined = me.createdAt ? new Date(me.createdAt).toLocaleDateString() : "—";
     statsEl.innerHTML = `
+      <div class="stat-pill"><strong>🔥 ${state.streakCount || 1}</strong><span>Streak</span></div>
       <div class="stat-pill"><strong>${state.favorites.length}</strong><span>Pinned</span></div>
-      <div class="stat-pill"><strong>${state.recentIds.length}</strong><span>Recent</span></div>
       <div class="stat-pill"><strong>${me.role || "user"}</strong><span>Role</span></div>
       <div class="stat-pill"><strong>${joined}</strong><span>Joined</span></div>`;
   }
@@ -1393,15 +1581,58 @@ document.getElementById("form-profile-username")?.addEventListener("submit", asy
   showToast(`Username updated to ${nextName}`, "success");
 });
 
+// Suggestions + Upvoting for Song Requests
 document.getElementById("btn-suggest")?.addEventListener("click", () => {
+  document.getElementById("more-menu-dropdown")?.classList.add("hidden");
   const me = getCurrentUser();
   if (!me) return;
   const mine = state.suggestions.filter(s => s.username === me.username);
   const listEl = document.getElementById("my-suggestions-list");
   if (listEl) {
-    listEl.innerHTML = mine.map(s =>
-      `<div class="admin-card small"><strong>${escapeHtml(s.type)}</strong> (${escapeHtml(s.status)}): ${escapeHtml(s.message)}</div>`
-    ).join("");
+    listEl.innerHTML = mine.length
+      ? mine.map(s =>
+          `<div class="admin-card small"><strong>${escapeHtml(s.type)}</strong> (${escapeHtml(s.status)}): ${escapeHtml(s.message)}</div>`
+        ).join("")
+      : `<p class="muted small">No submissions yet.</p>`;
+  }
+
+  // Community Song Requests with Upvote
+  const reqListEl = document.getElementById("community-requests-list");
+  if (reqListEl) {
+    const songReqs = state.suggestions.filter(s => s.type === "Song Request" && s.status === "Pending");
+    if (!songReqs.length) {
+      reqListEl.innerHTML = `<p class="muted small">No pending song requests yet.</p>`;
+    } else {
+      reqListEl.innerHTML = songReqs.map(r => {
+        const votes = Array.isArray(r.votes) ? r.votes : [];
+        const voted = votes.includes(me.uid);
+        return `
+          <div class="admin-card small">
+            <div class="admin-card-row">
+              <span>${escapeHtml(r.message)} <span class="muted">(${escapeHtml(r.username)})</span></span>
+              <button class="btn-ghost upvote-btn ${voted ? "voted" : ""}" data-upvote-id="${r.id}">
+                ▲ ${votes.length}
+              </button>
+            </div>
+          </div>`;
+      }).join("");
+      reqListEl.querySelectorAll("[data-upvote-id]").forEach(btn => {
+        btn.onclick = async () => {
+          const item = state.suggestions.find(x => x.id === btn.dataset.upvoteId);
+          if (!item) return;
+          item.votes = Array.isArray(item.votes) ? item.votes : [];
+          if (item.votes.includes(me.uid)) {
+            item.votes = item.votes.filter(uid => uid !== me.uid);
+          } else {
+            item.votes.push(me.uid);
+          }
+          saveState();
+          await syncSuggestionsToCloud();
+          renderAll();
+          document.getElementById("btn-suggest")?.click();
+        };
+      });
+    }
   }
   openModal("modal-suggest");
 });
@@ -1427,6 +1658,7 @@ document.getElementById("form-suggest")?.addEventListener("submit", async (e) =>
     type: document.getElementById("suggest-type").value,
     message: document.getElementById("suggest-message").value.trim(),
     status: "Pending",
+    votes: [],
     createdAt: now
   });
   addLog(`Submitted ${document.getElementById("suggest-type").value} suggestion`);
@@ -1453,6 +1685,7 @@ document.getElementById("btn-edit-song").onclick = () => {
   document.getElementById("edit-song-id").value = song.id;
   document.getElementById("input-song-title").value = song.title;
   document.getElementById("input-song-artist").value = song.artist;
+  document.getElementById("input-song-youtube").value = song.youtubeUrl || "";
   document.getElementById("input-song-lyrics").value = song.lyrics || "";
   document.getElementById("input-song-notes").value = Object.entries(song.notes || {}).map(([k, v]) => `${k} :: ${v}`).join("\n");
   closeAllModals(false);
@@ -1481,6 +1714,7 @@ document.getElementById("song-form").onsubmit = async (e) => {
   const id = document.getElementById("edit-song-id").value;
   const title = document.getElementById("input-song-title").value.trim();
   const artist = document.getElementById("input-song-artist").value.trim();
+  const youtubeUrl = document.getElementById("input-song-youtube").value.trim();
   const lyrics = document.getElementById("input-song-lyrics").value.trim();
   const notesRaw = document.getElementById("input-song-notes").value.trim();
   const notes = {};
@@ -1490,9 +1724,9 @@ document.getElementById("song-form").onsubmit = async (e) => {
   });
   if (id) {
     const s = state.songs.find(x => x.id === id);
-    if (s) { Object.assign(s, { title, artist, lyrics, notes }); addLog(`Edited song "${title}"`); }
+    if (s) { Object.assign(s, { title, artist, youtubeUrl, lyrics, notes }); addLog(`Edited song "${title}"`); }
   } else {
-    state.songs.unshift({ id: "s_" + Date.now(), title, artist, lyrics, notes, views: 0 });
+    state.songs.unshift({ id: "s_" + Date.now(), title, artist, youtubeUrl, lyrics, notes, views: 0 });
     addLog(`Added song "${title}"`);
   }
   saveState();
@@ -1946,6 +2180,26 @@ function initKeyboardShortcuts() {
     const tag = (e.target.tagName || "").toLowerCase();
     const typing = tag === "input" || tag === "textarea" || e.target.isContentEditable;
 
+    if (e.altKey && e.key === "ArrowLeft" && !typing) {
+      e.preventDefault();
+      const anyOpen = document.querySelector(".modal:not(.hidden)");
+      if (anyOpen) {
+        closeAllModals(false);
+        armExitGuard();
+      } else if (!exitArmed) {
+        exitArmed = true;
+        armExitGuard();
+        showToast("Press back again to exit", "info", 2000);
+        clearTimeout(exitTimer);
+        exitTimer = setTimeout(() => { exitArmed = false; }, 2000);
+      } else {
+        exitArmed = false;
+        clearTimeout(exitTimer);
+        history.back();
+      }
+      return;
+    }
+
     if (e.key === "Escape") {
       const anyOpen = document.querySelector(".modal:not(.hidden)");
       if (anyOpen) closeAllModals(false);
@@ -2071,6 +2325,7 @@ function initCloudLiveSync() {
   });
 }
 
+// ===== ADMIN PANEL =====
 document.getElementById("btn-admin-panel").onclick = () => {
   renderAdminConsole();
   openModal("modal-admin");
@@ -2085,6 +2340,11 @@ document.querySelectorAll("[data-admin-tab]").forEach(btn => {
       if (el) el.classList.toggle("hidden", t !== btn.dataset.adminTab);
     });
   };
+});
+
+document.getElementById("admin-user-search")?.addEventListener("input", (e) => {
+  adminUserSearchQuery = e.target.value.trim().toLowerCase();
+  renderAdminConsole();
 });
 
 document.getElementById("form-announcement").onsubmit = async (e) => {
@@ -2233,18 +2493,20 @@ function renderAdminConsole() {
 
   if (sugEl) {
     sugEl.innerHTML = state.suggestions.length
-      ? state.suggestions.map(s => `
+      ? state.suggestions.map(s => {
+          const votes = Array.isArray(s.votes) ? s.votes.length : 0;
+          return `
           <div class="admin-card">
             <div class="admin-card-row">
-              <span><strong>${escapeHtml(s.username)}</strong> • ${escapeHtml(s.type)} • <span class="muted">${escapeHtml(s.status)}</span></span>
+              <span><strong>${escapeHtml(s.username)}</strong> • ${escapeHtml(s.type)} ${votes ? `• ▲ ${votes}` : ""} • <span class="muted">${escapeHtml(s.status)}</span></span>
               <div class="form-actions">
                 ${s.status === "Pending" ? `<button class="btn-primary" data-sug-done="${s.id}">Mark Done</button>` : ""}
                 <button class="btn-danger" data-sug-del="${s.id}">Delete</button>
               </div>
             </div>
             <p style="margin-top:8px;">${escapeHtml(s.message)}</p>
-          </div>
-        `).join("")
+          </div>`;
+        }).join("")
       : `<p class="muted">No suggestions yet.</p>`;
     sugEl.querySelectorAll("[data-sug-done]").forEach(b => b.onclick = async () => {
       const item = state.suggestions.find(x => x.id === b.dataset.sugDone);
@@ -2265,27 +2527,41 @@ function renderAdminConsole() {
 
   const isMainAdmin = me?.role === "main-admin";
   if (adminsListEl) {
-    adminsListEl.innerHTML = state.users.map(u => `
-      <div class="admin-card">
-        <div class="admin-card-row">
-          <span><strong>${escapeHtml(u.username || u.email || "user")}</strong> <span class="muted">(${u.role || "user"})</span> ${u.banned ? `<span class="badge">BANNED</span>` : ""}</span>
-          ${isMainAdmin && u.role !== "main-admin" ? `
-            <div class="form-actions">
-              <button class="btn-ghost" data-toggle-admin="${escapeHtml(u.uid)}">
-                ${u.role === "admin" ? "Demote to User" : "Make Co-Admin"}
-              </button>
-              <button class="btn-ghost" data-reset-user="${escapeHtml(u.uid)}">Reset PW</button>
-              <button class="btn-ghost" data-ban-user="${escapeHtml(u.uid)}">${u.banned ? "Unban" : "Ban"}</button>
-              <button class="btn-danger" data-del-user="${escapeHtml(u.uid)}">Delete</button>
-            </div>` : ""}
-        </div>
-        ${isMainAdmin && u.role === "admin" ? `
-          <div class="perm-toggles">
-            <label><input type="checkbox" data-perm="manageSongs" data-uid="${escapeHtml(u.uid)}" ${u.permissions?.manageSongs ? "checked" : ""}/> Songs/Notes</label>
-            <label><input type="checkbox" data-perm="manageApprovals" data-uid="${escapeHtml(u.uid)}" ${u.permissions?.manageApprovals ? "checked" : ""}/> User Approvals</label>
-          </div>` : ""}
-      </div>
-    `).join("");
+    const filteredUsers = state.users.filter(u => {
+      if (!adminUserSearchQuery) return true;
+      return (u.username || "").toLowerCase().includes(adminUserSearchQuery) ||
+             (u.email || "").toLowerCase().includes(adminUserSearchQuery);
+    });
+    adminsListEl.innerHTML = filteredUsers.length
+      ? filteredUsers.map(u => {
+          const roleClass = u.role === "main-admin" ? "role-main" : (u.role === "admin" ? "role-co" : "role-user");
+          return `
+          <div class="admin-user-card">
+            <div class="admin-user-left">
+              <span class="avatar avatar-sm" style="background:${avatarColor(u.username || u.email || 'u')}">${initialsOf(u.username || u.email || 'U')}</span>
+              <div>
+                <div class="admin-user-name">${escapeHtml(u.username || u.email || "user")} ${u.banned ? `<span class="badge">BANNED</span>` : ""}</div>
+                <div class="muted small">${escapeHtml(u.email || "")}</div>
+              </div>
+              <span class="role-pill ${roleClass}">${escapeHtml(u.role || "user")}</span>
+            </div>
+            ${isMainAdmin && u.role !== "main-admin" ? `
+              <div class="form-actions">
+                <button class="btn-ghost" data-toggle-admin="${escapeHtml(u.uid)}">
+                  ${u.role === "admin" ? "Demote" : "Make Co-Admin"}
+                </button>
+                <button class="btn-ghost" data-reset-user="${escapeHtml(u.uid)}">Reset PW</button>
+                <button class="btn-ghost" data-ban-user="${escapeHtml(u.uid)}">${u.banned ? "Unban" : "Ban"}</button>
+                <button class="btn-danger" data-del-user="${escapeHtml(u.uid)}">Delete</button>
+              </div>` : ""}
+            ${isMainAdmin && u.role === "admin" ? `
+              <div class="perm-toggles">
+                <label><input type="checkbox" data-perm="manageSongs" data-uid="${escapeHtml(u.uid)}" ${u.permissions?.manageSongs ? "checked" : ""}/> Songs/Notes</label>
+                <label><input type="checkbox" data-perm="manageApprovals" data-uid="${escapeHtml(u.uid)}" ${u.permissions?.manageApprovals ? "checked" : ""}/> User Approvals</label>
+              </div>` : ""}
+          </div>`;
+        }).join("")
+      : `<p class="muted">No matching users.</p>`;
 
     adminsListEl.querySelectorAll("[data-toggle-admin]").forEach(btn => btn.onclick = async () => {
       const u = state.users.find(x => x.uid === btn.dataset.toggleAdmin);
