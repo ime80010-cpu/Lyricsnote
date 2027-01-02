@@ -1,11 +1,14 @@
-const STORAGE_KEY = "lyricnote_state_v10";
+const STORAGE_KEY = "lyricnote_state_v11";
 const SONGS_DATA_URL = "./songs-data.json";
 const MAIN_ADMIN_EMAIL = "ime80010@gmail.com";
 
 const AUTH_RULES = {
   MAX_ADMINS: 3,
   APPEAL_COOLDOWN_MS: 24 * 60 * 60 * 1000,
-  MAX_APPEALS_PER_USER: 2
+  MAX_APPEALS_PER_USER: 2,
+  SUGGEST_RATE_WINDOW_MS: 60 * 60 * 1000,
+  SUGGEST_RATE_MAX: 5,
+  SESSION_TTL_MS: 30 * 24 * 60 * 60 * 1000
 };
 
 const SHARE_CARD_THEMES = {
@@ -80,7 +83,10 @@ let firebaseAuthInstance = null;
 let firebaseDbInstance = null;
 let isSigningOutManually = false;
 let popoverTimer = null;
+let autoScrollTimer = null;
 let cloudLoaded = { songs: false };
+let pendingCloudSync = false;
+let reportTarget = null;
 
 function ensureFirebaseInit() {
   if (!window.firebase || !FIREBASE_CONFIG.databaseURL.startsWith("https://")) return false;
@@ -115,7 +121,6 @@ function asArray(val) {
   return Array.isArray(val) ? val.filter(Boolean) : Object.values(val).filter(Boolean);
 }
 
-// ===== TOASTS =====
 function showToast(message, type = "info", duration = 3200) {
   const container = document.getElementById("toast-container");
   if (!container) return;
@@ -130,7 +135,6 @@ function showToast(message, type = "info", duration = 3200) {
   }, duration);
 }
 
-// ===== FRIENDLY FIREBASE ERRORS =====
 function friendlyAuthError(err) {
   const code = err?.code || "";
   const map = {
@@ -150,7 +154,6 @@ function friendlyAuthError(err) {
   return map[code] || err?.message || "Something went wrong. Please try again.";
 }
 
-// ===== BUTTON LOADING STATE =====
 function setButtonLoading(btn, loading, loadingText = "Please wait...") {
   if (!btn) return;
   if (loading) {
@@ -179,13 +182,6 @@ function avatarColor(name = "") {
   return palette[h % palette.length];
 }
 
-function renderAvatar(el, name, size = "sm") {
-  if (!el) return;
-  el.textContent = initialsOf(name);
-  el.style.background = avatarColor(name);
-  el.classList.remove("hidden");
-}
-
 let state = {
   songs: DEFAULT_SONGS,
   users: [],
@@ -194,16 +190,24 @@ let state = {
   appeals: [],
   appealCooldowns: {},
   suggestions: [],
+  reports: [],
   favorites: [],
   recentIds: [],
   logs: [],
+  searchHistory: [],
+  suggestTimestamps: {},
   announcement: "",
+  featuredSongId: "",
   theme: "dark",
   themeManual: false,
   bgPreset: "default",
   accent: "#60a5fa",
+  glass: true,
+  highContrast: false,
   lyricsFontSize: 16,
-  sessionUser: null
+  tourSeen: false,
+  sessionUser: null,
+  sessionLoginAt: 0
 };
 
 let activeArtistFilter = null;
@@ -216,6 +220,7 @@ let activeFilters = { annotated: false, pinned: false, hasLyrics: false };
 let activeSort = "az";
 let pendingGoogleUser = null;
 let lastDeletedSong = null;
+let bulkSelectedIds = new Set();
 
 function saveState() {
   try {
@@ -229,7 +234,9 @@ async function syncPathToCloud(path, value) {
   if (!ensureFirebaseInit() || !firebaseDbInstance) return;
   try {
     await firebaseDbInstance.ref(path).set(value);
+    pendingCloudSync = false;
   } catch (err) {
+    pendingCloudSync = true;
     console.warn(`Cloud sync failed for ${path}:`, err?.message || err);
   }
 }
@@ -253,7 +260,24 @@ function syncBannedUidsToCloud() { return syncPathToCloud("bannedUids", state.ba
 function syncAppealsToCloud() { return syncPathToCloud("appeals", state.appeals); }
 function syncAppealCooldownsToCloud() { return syncPathToCloud("appealCooldowns", state.appealCooldowns); }
 function syncSuggestionsToCloud() { return syncPathToCloud("suggestions", state.suggestions); }
+function syncReportsToCloud() { return syncPathToCloud("reports", state.reports); }
 function syncLogsToCloud() { return syncPathToCloud("logs", state.logs.slice(0, 80)); }
+
+async function flushOfflineQueue() {
+  if (!navigator.onLine || !ensureFirebaseInit() || !firebaseDbInstance) return;
+  if (!pendingCloudSync) return;
+  await Promise.all([
+    syncSongsToCloud(),
+    syncUsersToCloud(),
+    syncAppealsToCloud(),
+    syncSuggestionsToCloud(),
+    syncReportsToCloud(),
+    syncPathToCloud("announcement", state.announcement || ""),
+    syncPathToCloud("featuredSongId", state.featuredSongId || "")
+  ]);
+  pendingCloudSync = false;
+  showToast("Offline changes synced to cloud!", "success");
+}
 
 async function syncUserPrefsToCloud() {
   const me = getCurrentUser();
@@ -262,11 +286,10 @@ async function syncUserPrefsToCloud() {
     await firebaseDbInstance.ref(`userPrefs/${me.uid}`).update({
       favorites: state.favorites,
       recentIds: state.recentIds,
+      searchHistory: state.searchHistory,
       updatedAt: Date.now()
     });
-  } catch (err) {
-    console.warn("userPrefs sync failed:", err?.message || err);
-  }
+  } catch {}
 }
 
 async function loadUserPrefsFromCloud(uid) {
@@ -276,6 +299,7 @@ async function loadUserPrefsFromCloud(uid) {
   if (!val) return;
   if (Array.isArray(val.favorites)) state.favorites = val.favorites;
   if (Array.isArray(val.recentIds)) state.recentIds = val.recentIds;
+  if (Array.isArray(val.searchHistory)) state.searchHistory = val.searchHistory;
   saveState();
 }
 
@@ -331,13 +355,23 @@ async function initState() {
   state.appeals ??= [];
   state.appealCooldowns ??= {};
   state.suggestions ??= [];
+  state.reports ??= [];
   state.favorites ??= [];
   state.logs ??= [];
   state.recentIds ??= [];
+  state.searchHistory ??= [];
+  state.suggestTimestamps ??= {};
   state.lyricsFontSize ??= 16;
   if (!Array.isArray(state.songs) || !state.songs.length) state.songs = DEFAULT_SONGS;
 
-  // Auto theme if user never manually toggled
+  // Session Timeout check (30 days)
+  if (state.sessionUser && state.sessionLoginAt) {
+    if (Date.now() - state.sessionLoginAt > AUTH_RULES.SESSION_TTL_MS) {
+      state.sessionUser = null;
+      saveState();
+    }
+  }
+
   if (!state.themeManual) state.theme = detectSystemTheme();
 
   const hasOldUsers = state.users.some(u => !u.uid);
@@ -356,6 +390,19 @@ async function initState() {
   initNetworkStatus();
   initKeyboardShortcuts();
   initSystemThemeListener();
+  initServiceWorker();
+
+  if (!state.tourSeen) {
+    state.tourSeen = true;
+    saveState();
+    setTimeout(() => openModal("modal-tour"), 700);
+  }
+}
+
+function initServiceWorker() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
 }
 
 function renderSkeletonWhileLoading() {
@@ -370,6 +417,8 @@ function renderSkeletonWhileLoading() {
 
 function applyAppearance() {
   document.body.classList.toggle("light-theme", state.theme === "light");
+  document.body.classList.toggle("glass-on", state.glass !== false);
+  document.body.classList.toggle("high-contrast", Boolean(state.highContrast));
   document.documentElement.style.setProperty("--accent", state.accent);
   const bgs = {
     default: "",
@@ -380,6 +429,12 @@ function applyAppearance() {
   document.body.style.background = bgs[state.bgPreset] || "";
   const lyricsEl = document.getElementById("view-song-lyrics");
   if (lyricsEl) lyricsEl.style.fontSize = `${state.lyricsFontSize || 16}px`;
+  const glassCb = document.getElementById("toggle-glass");
+  if (glassCb) glassCb.checked = state.glass !== false;
+  const contrastCb = document.getElementById("toggle-contrast");
+  if (contrastCb) contrastCb.checked = Boolean(state.highContrast);
+  const colorPicker = document.getElementById("custom-accent-picker");
+  if (colorPicker && state.accent) colorPicker.value = state.accent;
 }
 
 function getCurrentUser() {
@@ -398,6 +453,7 @@ function renderAll() {
   document.getElementById("btn-auth").textContent = user ? `Logout (${user.username})` : "Login";
   document.getElementById("btn-add-song").classList.toggle("hidden", !canSongs);
   document.getElementById("btn-admin-panel").classList.toggle("hidden", !canAdminConsole);
+  document.getElementById("btn-notifications")?.classList.toggle("hidden", !user);
   document.getElementById("btn-suggest")?.classList.toggle("hidden", !user);
   const profileBtn = document.getElementById("btn-profile");
   profileBtn?.classList.toggle("hidden", !user);
@@ -409,8 +465,9 @@ function renderAll() {
   }
 
   const pendingAppeals = state.appeals.filter(a => a.status === "Pending").length;
+  const pendingReports = state.reports.filter(r => r.status === "Pending").length;
   const unreadSuggestions = state.suggestions.filter(s => s.status === "Pending").length;
-  const totalBadge = pendingAppeals + unreadSuggestions;
+  const totalBadge = pendingAppeals + unreadSuggestions + pendingReports;
   const badge = document.getElementById("inbox-badge");
   badge.textContent = totalBadge;
   badge.classList.toggle("hidden", totalBadge === 0);
@@ -426,12 +483,31 @@ function renderAll() {
     appealBadge.classList.toggle("hidden", pendingAppeals === 0);
   }
 
+  // Notifications badge (announcement + user status)
+  const notifCount = (state.announcement ? 1 : 0) + (state.featuredSongId ? 1 : 0);
+  const notifBadge = document.getElementById("notif-badge");
+  if (notifBadge) {
+    notifBadge.textContent = notifCount;
+    notifBadge.classList.toggle("hidden", notifCount === 0);
+  }
+
   const banner = document.getElementById("announcement-banner");
   if (state.announcement) {
     document.getElementById("announcement-text").textContent = state.announcement;
     banner.classList.remove("hidden");
   } else {
     banner.classList.add("hidden");
+  }
+
+  // Featured Song banner
+  const featuredSec = document.getElementById("featured-banner");
+  const featuredSong = state.songs.find(s => s.id === state.featuredSongId);
+  if (featuredSong) {
+    document.getElementById("featured-title").textContent = featuredSong.title;
+    document.getElementById("featured-artist").textContent = `— ${featuredSong.artist}`;
+    featuredSec.classList.remove("hidden");
+  } else {
+    featuredSec.classList.add("hidden");
   }
 
   const filterBar = document.getElementById("artist-filter-bar");
@@ -442,9 +518,32 @@ function renderAll() {
     filterBar.classList.add("hidden");
   }
 
+  const bulkBar = document.getElementById("bulk-actions-bar");
+  if (bulkBar) {
+    bulkBar.classList.toggle("hidden", !user);
+    document.getElementById("bulk-selected-count").textContent = `${bulkSelectedIds.size} selected`;
+    const delBtn = document.getElementById("btn-bulk-delete");
+    if (delBtn) delBtn.classList.toggle("hidden", !canSongs);
+  }
+
   syncFilterChipsUI();
+  syncAZJumpOptions();
   renderRecentStrip();
   renderSongList();
+}
+
+function syncAZJumpOptions() {
+  const sel = document.getElementById("az-jump-select");
+  if (!sel) return;
+  const letters = new Set();
+  state.songs.forEach(s => {
+    const ch = (s.title || "").trim().charAt(0).toUpperCase();
+    if (ch && /[A-Z]/.test(ch)) letters.add(ch);
+  });
+  const sorted = [...letters].sort();
+  const current = sel.value;
+  sel.innerHTML = `<option value="">A-Z Jump</option>` + sorted.map(l => `<option value="${l}">${l}</option>`).join("");
+  if (sorted.includes(current)) sel.value = current;
 }
 
 function syncFilterChipsUI() {
@@ -466,6 +565,13 @@ function renderRecentStrip() {
   sec.classList.remove("hidden");
   strip.innerHTML = items.map(s => `<button class="recent-pill" data-open="${s.id}">${escapeHtml(s.title)}</button>`).join("");
   strip.querySelectorAll("[data-open]").forEach(btn => btn.onclick = () => openSong(btn.dataset.open));
+}
+
+function highlightMatch(text, q) {
+  const safe = escapeHtml(text);
+  if (!q) return safe;
+  const escQ = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return safe.replace(new RegExp(`(${escQ})`, "ig"), `<mark class="search-hit">$1</mark>`);
 }
 
 function findSnippet(song, q) {
@@ -529,12 +635,16 @@ function renderSongList() {
       ${list.map(song => {
         const snippet = findSnippet(song, q);
         const views = song.views || 0;
+        const isChecked = bulkSelectedIds.has(song.id);
         return `
         <div class="song-row" role="listitem" data-id="${song.id}" draggable="true" tabindex="0">
+          <label class="bulk-check-wrap" onclick="event.stopPropagation()">
+            <input type="checkbox" class="bulk-check" data-bulk-id="${song.id}" ${isChecked ? "checked" : ""} />
+          </label>
           <div class="song-meta-stack">
-            <span class="song-title">${escapeHtml(song.title)}</span>
-            <span class="song-artist" data-artist="${escapeHtml(song.artist)}" title="Filter by ${escapeHtml(song.artist)}">${escapeHtml(song.artist)}</span>
-            ${snippet ? `<span class="search-snippet">${escapeHtml(snippet)}</span>` : ""}
+            <span class="song-title">${highlightMatch(song.title, q)}</span>
+            <span class="song-artist" data-artist="${escapeHtml(song.artist)}" title="Open artist view">${highlightMatch(song.artist, q)}</span>
+            ${snippet ? `<span class="search-snippet">${highlightMatch(snippet, q)}</span>` : ""}
           </div>
           ${views ? `<span class="song-views" title="Views">🔥 ${views}</span>` : ""}
         </div>`;
@@ -543,10 +653,22 @@ function renderSongList() {
 
   const canReorder = hasPermission(getCurrentUser(), "manageSongs") && !q && !activeArtistFilter && activeSort === "az" && !activeFilters.annotated && !activeFilters.pinned && !activeFilters.hasLyrics;
 
+  container.querySelectorAll(".bulk-check").forEach(cb => {
+    cb.addEventListener("change", () => {
+      const id = cb.dataset.bulkId;
+      if (cb.checked) bulkSelectedIds.add(id); else bulkSelectedIds.delete(id);
+      renderAll();
+    });
+  });
+
   container.querySelectorAll(".song-row[data-id]").forEach(row => {
     row.addEventListener("click", (e) => {
       const artistEl = e.target.closest(".song-artist");
-      if (artistEl) { e.stopPropagation(); activeArtistFilter = artistEl.dataset.artist; renderAll(); return; }
+      if (artistEl) {
+        e.stopPropagation();
+        openArtistModal(artistEl.dataset.artist);
+        return;
+      }
       openSong(row.dataset.id);
     });
     row.draggable = canReorder;
@@ -565,6 +687,24 @@ function renderSongList() {
       renderSongList();
     });
   });
+}
+
+function openArtistModal(artistName) {
+  const songs = state.songs.filter(s => s.artist === artistName);
+  document.getElementById("artist-modal-name").textContent = artistName;
+  document.getElementById("artist-modal-count").textContent = `${songs.length} ${songs.length === 1 ? "track" : "tracks"}`;
+  const listEl = document.getElementById("artist-songs-list");
+  listEl.innerHTML = songs.length
+    ? songs.map(s => `
+        <button class="recent-pill" data-artist-song="${s.id}" style="text-align:left; width:100%;">
+          <strong>${escapeHtml(s.title)}</strong> ${s.views ? `• 🔥 ${s.views}` : ""}
+        </button>`).join("")
+    : `<p class="muted">No songs found.</p>`;
+  listEl.querySelectorAll("[data-artist-song]").forEach(btn => btn.onclick = () => {
+    closeAllModals();
+    openSong(btn.dataset.artistSong);
+  });
+  openModal("modal-artist");
 }
 
 function updateSelectionToolbar() {
@@ -590,13 +730,52 @@ function renderSongLyrics(song) {
   lyricsEl.style.fontSize = `${state.lyricsFontSize || 16}px`;
 
   lyricsEl.innerHTML = lines.map((line, idx) => {
-    const note = song.notes?.[line.trim()];
+    const trimmed = line.trim();
+    const note = song.notes?.[trimmed];
     const selected = selectedLineIndices.includes(idx) ? "selected-line" : "";
+    const reactions = (song.reactions && song.reactions[trimmed]) || {};
+    const rBtns = note ? `
+      <span class="reaction-row" onclick="event.stopPropagation()">
+        ${["❤️", "🔥", "👍"].map(emo => `
+          <button class="reaction-btn" data-react-line="${escapeHtml(trimmed)}" data-react-emoji="${emo}" title="React ${emo}">
+            ${emo} ${reactions[emo] ? reactions[emo] : ""}
+          </button>`).join("")}
+        <button class="reaction-btn" data-report-line="${escapeHtml(trimmed)}" title="Report annotation">🚩</button>
+      </span>` : "";
+
     if (note) {
-      return `<div class="lyric-line annotated ${selected}" data-idx="${idx}" data-line="${escapeHtml(line)}" data-note="${escapeHtml(note)}">${escapeHtml(line)}</div>`;
+      return `<div class="lyric-line annotated ${selected}" data-idx="${idx}" data-line="${escapeHtml(line)}" data-note="${escapeHtml(note)}">
+        <span class="lyric-text">${escapeHtml(line)}</span>${rBtns}
+      </div>`;
     }
-    return `<div class="lyric-line ${selected}" data-idx="${idx}" data-line="${escapeHtml(line)}">${escapeHtml(line) || "&nbsp;"}</div>`;
+    return `<div class="lyric-line ${selected}" data-idx="${idx}" data-line="${escapeHtml(line)}"><span class="lyric-text">${escapeHtml(line) || "&nbsp;"}</span></div>`;
   }).join("");
+
+  lyricsEl.querySelectorAll(".reaction-btn[data-react-line]").forEach(btn => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const me = getCurrentUser();
+      if (!me) return showToast("Login to react!", "warn");
+      const lineKey = btn.dataset.reactLine;
+      const emoji = btn.dataset.reactEmoji;
+      song.reactions = song.reactions || {};
+      song.reactions[lineKey] = song.reactions[lineKey] || {};
+      song.reactions[lineKey][emoji] = (song.reactions[lineKey][emoji] || 0) + 1;
+      saveState();
+      await syncSongsToCloud();
+      renderSongLyrics(song);
+    });
+  });
+
+  lyricsEl.querySelectorAll("[data-report-line]").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      reportTarget = { type: "annotation", songId: song.id, line: btn.dataset.reportLine };
+      document.getElementById("report-target-label").textContent = `Reporting annotation on: "${song.title}"`;
+      document.getElementById("report-reason").value = "";
+      openModal("modal-report");
+    });
+  });
 
   lyricsEl.querySelectorAll(".lyric-line").forEach(el => {
     const idx = Number(el.dataset.idx);
@@ -637,15 +816,30 @@ function renderSongLyrics(song) {
   });
 }
 
+function stopAutoScroll() {
+  if (autoScrollTimer) { clearInterval(autoScrollTimer); autoScrollTimer = null; }
+  document.getElementById("btn-autoscroll")?.classList.remove("active");
+}
+
+function toggleAutoScroll() {
+  const body = document.getElementById("song-view-body");
+  if (!body) return;
+  if (autoScrollTimer) { stopAutoScroll(); return; }
+  document.getElementById("btn-autoscroll")?.classList.add("active");
+  autoScrollTimer = setInterval(() => {
+    body.scrollTop += 1;
+  }, 40);
+}
+
 async function openSong(id) {
   const song = state.songs.find(s => s.id === id);
   if (!song) return;
   currentSongId = id;
   lineSelectMode = false;
   selectedLineIndices = [];
+  stopAutoScroll();
   updateSelectionToolbar();
 
-  // Increment views (local + cloud)
   song.views = (song.views || 0) + 1;
   syncSongsToCloud();
 
@@ -678,6 +872,8 @@ function openModal(id) {
 function closeAllModals() {
   document.querySelectorAll(".modal").forEach(m => m.classList.add("hidden"));
   document.getElementById("note-popover").classList.add("hidden");
+  stopAutoScroll();
+  document.getElementById("search-history-dropdown")?.classList.add("hidden");
 }
 
 document.querySelectorAll(".close-modal").forEach(btn => btn.onclick = closeAllModals);
@@ -686,6 +882,38 @@ let searchTimer = null;
 document.getElementById("search-input").addEventListener("input", () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(renderSongList, 150);
+});
+
+document.getElementById("search-input").addEventListener("focus", () => {
+  const dd = document.getElementById("search-history-dropdown");
+  if (!dd || !state.searchHistory.length) return;
+  dd.innerHTML = state.searchHistory.slice(0, 6).map(q =>
+    `<button type="button" class="search-history-item" data-hist="${escapeHtml(q)}">🔍 ${escapeHtml(q)}</button>`
+  ).join("");
+  dd.querySelectorAll("[data-hist]").forEach(b => b.onclick = () => {
+    document.getElementById("search-input").value = b.dataset.hist;
+    dd.classList.add("hidden");
+    renderSongList();
+  });
+  dd.classList.remove("hidden");
+});
+
+document.getElementById("search-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    const val = e.target.value.trim();
+    if (val) {
+      state.searchHistory = [val, ...state.searchHistory.filter(x => x !== val)].slice(0, 8);
+      saveState();
+      syncUserPrefsToCloud();
+    }
+    document.getElementById("search-history-dropdown")?.classList.add("hidden");
+  }
+});
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".search-wrap")) {
+    document.getElementById("search-history-dropdown")?.classList.add("hidden");
+  }
 });
 
 document.querySelectorAll(".filter-chip").forEach(chip => {
@@ -702,6 +930,57 @@ document.getElementById("sort-select").onchange = (e) => {
   activeSort = e.target.value;
   renderSongList();
 };
+
+document.getElementById("az-jump-select").onchange = (e) => {
+  const letter = e.target.value;
+  if (!letter) return;
+  const q = letter.toLowerCase();
+  const target = state.songs
+    .filter(s => (s.title || "").trim().toLowerCase().startsWith(q))
+    .sort((a, b) => a.title.localeCompare(b.title))[0];
+  if (target) {
+    const row = document.querySelector(`.song-row[data-id="${target.id}"]`);
+    if (row) row.scrollIntoView({ behavior: "smooth", block: "center" });
+    else showToast(`No visible song starting with ${letter} under current filter.`, "info");
+  }
+};
+
+document.getElementById("btn-random-song").onclick = () => {
+  if (!state.songs.length) return;
+  const random = state.songs[Math.floor(Math.random() * state.songs.length)];
+  openSong(random.id);
+};
+
+document.getElementById("btn-open-featured")?.addEventListener("click", () => {
+  if (state.featuredSongId) openSong(state.featuredSongId);
+});
+
+// Bulk Actions
+document.getElementById("btn-bulk-clear")?.addEventListener("click", () => {
+  bulkSelectedIds.clear();
+  renderAll();
+});
+document.getElementById("btn-bulk-pin")?.addEventListener("click", async () => {
+  if (!bulkSelectedIds.size) return showToast("Select songs first.", "warn");
+  bulkSelectedIds.forEach(id => { if (!state.favorites.includes(id)) state.favorites.unshift(id); });
+  saveState();
+  await syncUserPrefsToCloud();
+  showToast(`Pinned ${bulkSelectedIds.size} songs!`, "success");
+  bulkSelectedIds.clear();
+  renderAll();
+});
+document.getElementById("btn-bulk-delete")?.addEventListener("click", async () => {
+  if (!bulkSelectedIds.size) return;
+  if (!confirm(`Delete ${bulkSelectedIds.size} selected songs?`)) return;
+  state.songs = state.songs.filter(s => !bulkSelectedIds.has(s.id));
+  state.favorites = state.favorites.filter(id => !bulkSelectedIds.has(id));
+  addLog(`Bulk deleted ${bulkSelectedIds.size} songs`);
+  bulkSelectedIds.clear();
+  saveState();
+  await syncSongsToCloud();
+  renderAll();
+  showToast("Selected songs deleted.", "info");
+});
 
 document.getElementById("clear-artist-filter").onclick = () => { activeArtistFilter = null; renderAll(); };
 document.getElementById("dismiss-announcement").onclick = () => document.getElementById("announcement-banner").classList.add("hidden");
@@ -724,15 +1003,121 @@ document.querySelectorAll("[data-accent]").forEach(btn => btn.onclick = () => {
   applyAppearance();
   saveState();
 });
+document.getElementById("custom-accent-picker")?.addEventListener("input", (e) => {
+  state.accent = e.target.value;
+  applyAppearance();
+  saveState();
+});
+document.getElementById("toggle-glass")?.addEventListener("change", (e) => {
+  state.glass = e.target.checked;
+  applyAppearance();
+  saveState();
+});
+document.getElementById("toggle-contrast")?.addEventListener("change", (e) => {
+  state.highContrast = e.target.checked;
+  applyAppearance();
+  saveState();
+});
 
-document.getElementById("btn-export-json").onclick = () => {
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+function downloadBlob(content, filename, type) {
+  const blob = new Blob([content], { type });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "lyricnote-backup.json";
+  a.download = filename;
   a.click();
+}
+
+document.getElementById("btn-export-json").onclick = () => {
+  downloadBlob(JSON.stringify(state, null, 2), "lyricnote-backup.json", "application/json");
   showToast("Backup exported!", "success");
 };
+
+document.getElementById("btn-export-csv")?.addEventListener("click", () => {
+  const rows = [["Title", "Artist", "Views", "Annotated", "HasLyrics"]];
+  state.songs.forEach(s => {
+    rows.push([
+      `"${(s.title || "").replace(/"/g, '""')}"`,
+      `"${(s.artist || "").replace(/"/g, '""')}"`,
+      s.views || 0,
+      Object.keys(s.notes || {}).length > 0 ? "Yes" : "No",
+      (s.lyrics || "").trim() ? "Yes" : "No"
+    ]);
+  });
+  downloadBlob(rows.map(r => r.join(",")).join("\n"), "lyricnote-songs.csv", "text/csv");
+  showToast("Songs exported to CSV!", "success");
+});
+
+function parseCSVLine(line) {
+  const out = [];
+  let cur = "", inQ = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+      else inQ = !inQ;
+    } else if (ch === "," && !inQ) {
+      out.push(cur); cur = "";
+    } else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
+document.getElementById("input-bulk-import")?.addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      const text = String(reader.result || "").trim();
+      let imported = 0;
+      if (text.startsWith("[") || text.startsWith("{")) {
+        const parsed = JSON.parse(text);
+        const arr = Array.isArray(parsed) ? parsed : (parsed.songs || []);
+        arr.forEach(s => {
+          if (!s?.title) return;
+          state.songs.unshift({
+            id: s.id || ("s_" + Date.now() + "_" + Math.floor(Math.random() * 999)),
+            title: s.title,
+            artist: s.artist || "Unknown",
+            lyrics: s.lyrics || "",
+            notes: s.notes || {},
+            views: s.views || 0
+          });
+          imported++;
+        });
+      } else {
+        const lines = text.split(/\r?\n/).filter(Boolean);
+        const start = lines[0].toLowerCase().includes("title") ? 1 : 0;
+        for (let i = start; i < lines.length; i++) {
+          const cols = parseCSVLine(lines[i]);
+          const title = (cols[0] || "").trim();
+          const artist = (cols[1] || "").trim();
+          const lyrics = (cols[2] || "").replace(/\\n/g, "\n").trim();
+          if (!title) continue;
+          state.songs.unshift({
+            id: "s_" + Date.now() + "_" + i,
+            title,
+            artist: artist || "Unknown",
+            lyrics,
+            notes: {},
+            views: 0
+          });
+          imported++;
+        }
+      }
+      if (!imported) return showToast("No valid songs found in file.", "warn");
+      saveState();
+      await syncSongsToCloud();
+      renderAll();
+      showToast(`Imported ${imported} songs!`, "success");
+    } catch {
+      showToast("Could not parse import file.", "error");
+    }
+  };
+  reader.readAsText(file);
+});
+
 document.getElementById("input-import-json").onchange = (e) => {
   const file = e.target.files[0];
   if (!file) return;
@@ -796,14 +1181,46 @@ document.getElementById("btn-text-plus")?.addEventListener("click", () => {
   const lyricsEl = document.getElementById("view-song-lyrics");
   if (lyricsEl) lyricsEl.style.fontSize = `${state.lyricsFontSize}px`;
 });
+document.getElementById("btn-autoscroll")?.addEventListener("click", toggleAutoScroll);
 
-function buildSharePayload(song) {
+document.getElementById("btn-report-song")?.addEventListener("click", () => {
+  const song = state.songs.find(s => s.id === currentSongId);
+  if (!song) return;
+  reportTarget = { type: "song", songId: song.id };
+  document.getElementById("report-target-label").textContent = `Reporting song: "${song.title}"`;
+  document.getElementById("report-reason").value = "";
+  openModal("modal-report");
+});
+
+document.getElementById("form-report")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!reportTarget) return;
+  const reason = document.getElementById("report-reason").value.trim();
+  if (!reason) return;
+  state.reports.unshift({
+    id: "rep_" + Date.now(),
+    ...reportTarget,
+    reporter: getCurrentUser()?.username || "guest",
+    reason,
+    status: "Pending",
+    createdAt: Date.now()
+  });
+  addLog(`Reported ${reportTarget.type} (${reportTarget.songId})`);
+  saveState();
+  await syncReportsToCloud();
+  renderAll();
+  closeAllModals();
+  showToast("Report submitted to Admin.", "success");
+});
+
+function buildSharePayload(song, singleLine = false) {
   const lines = (song.lyrics || "").split("\n");
   if (!lineSelectMode) selectedLineIndices = [];
   if (selectedLineIndices.length) {
     const picked = selectedLineIndices.map(i => (lines[i] || "").trim()).filter(Boolean);
-    const quote = picked.join("\n") || song.title;
-    const notes = picked.map(l => song.notes?.[l]).filter(Boolean);
+    const use = singleLine ? picked.slice(0, 1) : picked;
+    const quote = use.join("\n") || song.title;
+    const notes = use.map(l => song.notes?.[l]).filter(Boolean);
     return { quote, noteText: notes[0] || "" };
   }
   const firstNote = Object.entries(song.notes || {})[0];
@@ -825,10 +1242,10 @@ function renderShareCardPreview(song, payload) {
   });
 }
 
-function openShareModalForCurrentSong() {
+function openShareModalForCurrentSong(singleLine = false) {
   const song = state.songs.find(s => s.id === currentSongId);
   if (!song) return;
-  const payload = buildSharePayload(song);
+  const payload = buildSharePayload(song, singleLine);
   renderShareCardPreview(song, payload);
   document.querySelectorAll("[data-card-theme]").forEach(btn => {
     btn.onclick = () => { activeShareTheme = btn.dataset.cardTheme; renderShareCardPreview(song, payload); };
@@ -850,6 +1267,10 @@ function openShareModalForCurrentSong() {
       payload.quote.split("\n").slice(0, 4).forEach((ql, idx) => ctx.fillText(ql.slice(0, 46), 116, 370 + idx * 54));
       if (payload.noteText) { ctx.fillStyle = theme.sub; ctx.font = "400 25px sans-serif"; ctx.fillText(payload.noteText.slice(0, 72), 116, 630); }
       ctx.fillStyle = theme.sub; ctx.font = "600 20px sans-serif"; ctx.fillText(`LYRICNOTE • ${activeShareTheme.toUpperCase()}`, 116, 800);
+      // Watermark
+      ctx.fillStyle = "rgba(255,255,255,0.35)";
+      ctx.font = "500 18px sans-serif";
+      ctx.fillText("Made with LyricNote", 116, 860);
       const a = document.createElement("a");
       a.download = `${song.title.toLowerCase().replace(/\s+/g, "-")}-${activeShareTheme}-card.png`;
       a.href = canvas.toDataURL("image/png"); a.click();
@@ -858,8 +1279,19 @@ function openShareModalForCurrentSong() {
   openModal("modal-share");
 }
 
-document.getElementById("btn-share-card").onclick = openShareModalForCurrentSong;
-document.getElementById("btn-share-selected")?.addEventListener("click", openShareModalForCurrentSong);
+document.getElementById("btn-share-card").onclick = () => openShareModalForCurrentSong(false);
+document.getElementById("btn-share-selected")?.addEventListener("click", () => openShareModalForCurrentSong(false));
+document.getElementById("btn-single-line-card")?.addEventListener("click", () => openShareModalForCurrentSong(true));
+
+document.getElementById("btn-notifications")?.addEventListener("click", () => {
+  const list = document.getElementById("notifications-list");
+  const items = [];
+  if (state.announcement) items.push(`<div class="admin-card"><strong>📢 Announcement</strong><p>${escapeHtml(state.announcement)}</p></div>`);
+  const feat = state.songs.find(s => s.id === state.featuredSongId);
+  if (feat) items.push(`<div class="admin-card"><strong>✨ Song of the Day</strong><p>${escapeHtml(feat.title)} — ${escapeHtml(feat.artist)}</p></div>`);
+  list.innerHTML = items.length ? items.join("") : `<p class="muted">No new notifications.</p>`;
+  openModal("modal-notifications");
+});
 
 document.getElementById("btn-profile")?.addEventListener("click", () => {
   const me = getCurrentUser();
@@ -871,6 +1303,15 @@ document.getElementById("btn-profile")?.addEventListener("click", () => {
   if (avatarEl) {
     avatarEl.textContent = initialsOf(me.username);
     avatarEl.style.background = avatarColor(me.username);
+  }
+  const statsEl = document.getElementById("profile-stats");
+  if (statsEl) {
+    const joined = me.createdAt ? new Date(me.createdAt).toLocaleDateString() : "—";
+    statsEl.innerHTML = `
+      <div class="stat-pill"><strong>${state.favorites.length}</strong><span>Pinned</span></div>
+      <div class="stat-pill"><strong>${state.recentIds.length}</strong><span>Recent</span></div>
+      <div class="stat-pill"><strong>${me.role || "user"}</strong><span>Role</span></div>
+      <div class="stat-pill"><strong>${joined}</strong><span>Joined</span></div>`;
   }
   document.getElementById("input-new-username").value = me.username;
   const msg = document.getElementById("profile-msg");
@@ -890,7 +1331,6 @@ document.getElementById("form-profile-username")?.addEventListener("submit", asy
   if (state.users.some(u => u.uid !== me.uid && (u.username || "").toLowerCase() === nextName.toLowerCase())) {
     return showProfileMsg("That username is already taken.");
   }
-
   const localUser = state.users.find(u => u.uid === me.uid);
   if (localUser) localUser.username = nextName;
   state.sessionUser.username = nextName;
@@ -922,6 +1362,16 @@ document.getElementById("form-suggest")?.addEventListener("submit", async (e) =>
   e.preventDefault();
   const me = getCurrentUser();
   if (!me) return;
+
+  // Rate limit (max 5 per hour)
+  const now = Date.now();
+  const arr = (state.suggestTimestamps[me.uid] || []).filter(t => now - t < AUTH_RULES.SUGGEST_RATE_WINDOW_MS);
+  if (arr.length >= AUTH_RULES.SUGGEST_RATE_MAX) {
+    return showToast("Suggestion limit reached (max 5/hour). Try later.", "warn");
+  }
+  arr.push(now);
+  state.suggestTimestamps[me.uid] = arr;
+
   const btn = document.getElementById("btn-suggest-submit");
   setButtonLoading(btn, true, "Sending...");
   state.suggestions.unshift({
@@ -930,7 +1380,7 @@ document.getElementById("form-suggest")?.addEventListener("submit", async (e) =>
     type: document.getElementById("suggest-type").value,
     message: document.getElementById("suggest-message").value.trim(),
     status: "Pending",
-    createdAt: Date.now()
+    createdAt: now
   });
   addLog(`Submitted ${document.getElementById("suggest-type").value} suggestion`);
   saveState();
@@ -1012,6 +1462,7 @@ document.getElementById("btn-auth").onclick = async () => {
     isSigningOutManually = true;
     if (firebaseAuthInstance?.signOut) await firebaseAuthInstance.signOut().catch(() => {});
     state.sessionUser = null;
+    state.sessionLoginAt = 0;
     saveState();
     renderAll();
     setTimeout(() => { isSigningOutManually = false; }, 300);
@@ -1043,42 +1494,72 @@ function roleForEmail(email) {
   return String(email || "").toLowerCase() === MAIN_ADMIN_EMAIL.toLowerCase() ? "main-admin" : "user";
 }
 
+// ===== SMART USER RECORD (Login + Google duplicate fix) =====
 async function ensureUserRecord(fbUser, username) {
   if (!ensureFirebaseInit() || !firebaseDbInstance) return null;
   const uid = fbUser.uid;
-  const email = fbUser.email || "";
-  const snap = await firebaseDbInstance.ref(`users/${uid}`).once("value").catch(() => null);
-  let record = snap?.val();
+  const email = (fbUser.email || "").toLowerCase();
+  const usersRef = firebaseDbInstance.ref("users");
+
+  const snapAll = await usersRef.once("value").catch(() => null);
+  const allVal = snapAll?.val();
+  if (allVal) state.users = asArray(allVal);
+
+  let record = state.users.find(u => u.uid === uid);
+
+  // Email match fallback (Google vs Email duplicate merge)
+  if (!record && email) {
+    const byEmail = state.users.find(u => (u.email || "").toLowerCase() === email);
+    if (byEmail) {
+      const oldUid = byEmail.uid;
+      byEmail.uid = uid;
+      byEmail.email = email;
+      if (username) byEmail.username = username;
+      if (roleForEmail(email) === "main-admin") {
+        byEmail.role = "main-admin";
+        byEmail.permissions = defaultPermissions("main-admin");
+      }
+      await firebaseDbInstance.ref(`users/${uid}`).set(byEmail).catch(() => {});
+      if (oldUid && oldUid !== uid) {
+        await firebaseDbInstance.ref(`users/${oldUid}`).remove().catch(() => {});
+      }
+      record = byEmail;
+    }
+  }
+
   if (!record) {
+    const finalRole = roleForEmail(email);
     record = {
       uid,
       email,
       username: username || fbUser.displayName || email.split("@")[0] || "user",
-      role: roleForEmail(email),
+      role: finalRole,
       banned: false,
-      permissions: defaultPermissions(roleForEmail(email)),
+      permissions: defaultPermissions(finalRole),
       createdAt: Date.now()
     };
     await firebaseDbInstance.ref(`users/${uid}`).set(record).catch(() => {});
     state.users.push(record);
   } else {
-    record.email = email;
-    if (username && record.username !== username) {
-      record.username = username;
-      await firebaseDbInstance.ref(`users/${uid}`).update({ username }).catch(() => {});
-    }
+    record.email = email || record.email;
+    if (username && record.username !== username) record.username = username;
     if (roleForEmail(email) === "main-admin" && record.role !== "main-admin") {
       record.role = "main-admin";
       record.permissions = defaultPermissions("main-admin");
-      await firebaseDbInstance.ref(`users/${uid}`).update({ role: "main-admin", permissions: record.permissions }).catch(() => {});
     }
+    await firebaseDbInstance.ref(`users/${uid}`).set(record).catch(() => {});
     if (!state.users.some(u => u.uid === uid)) state.users.push(record);
   }
+
+  const map = {};
+  state.users.forEach(u => { if (u.uid) map[u.uid] = u; });
+  await firebaseDbInstance.ref("users").set(map).catch(() => {});
+
   saveState();
   return record;
 }
 
-// ===== LOGIN (Email OR Username) =====
+// ===== LOGIN (Email OR Username + Admin fallback) =====
 document.getElementById("form-login").onsubmit = async (e) => {
   e.preventDefault();
   if (!ensureFirebaseInit() || !firebaseAuthInstance) return showAuthMsg("Firebase not initialized.");
@@ -1095,7 +1576,12 @@ document.getElementById("form-login").onsubmit = async (e) => {
       const val = snap?.val();
       if (val) state.users = asArray(val);
     }
-    const matched = state.users.find(u => (u.username || "").toLowerCase() === identifier.toLowerCase());
+    const lower = identifier.toLowerCase();
+    let matched = state.users.find(u => (u.username || "").toLowerCase() === lower);
+    if (!matched) matched = state.users.find(u => (u.email || "").toLowerCase().split("@")[0] === lower);
+    if (!matched && lower === "admin") {
+      matched = state.users.find(u => roleForEmail(u.email) === "main-admin");
+    }
     if (!matched || !matched.email) {
       setButtonLoading(btn, false);
       return showAuthMsg("Username not found. Try entering your email instead.");
@@ -1128,6 +1614,8 @@ document.getElementById("form-login").onsubmit = async (e) => {
       username: record?.username || (fbUser.email || emailToUse).split("@")[0],
       role: record?.role || "user"
     };
+    state.sessionLoginAt = Date.now();
+    if (record?.role === "main-admin") addLog("Main admin signed in");
     await loadUserPrefsFromCloud(fbUser.uid);
     saveState();
     e.target.reset();
@@ -1182,6 +1670,7 @@ document.getElementById("form-signup").onsubmit = async (e) => {
       username: record?.username || username,
       role: record?.role || "user"
     };
+    state.sessionLoginAt = Date.now();
     saveState();
     e.target.reset();
     setButtonLoading(btn, false);
@@ -1325,6 +1814,7 @@ document.getElementById("form-force-pw").onsubmit = async (e) => {
       await firebaseDbInstance.ref(`users/${fbUser.uid}`).update({ mustChangePassword: false }).catch(() => {});
     }
     state.sessionUser = { uid: fbUser.uid, email: fbUser.email, username: record?.username || uname, role: record?.role || "user" };
+    state.sessionLoginAt = Date.now();
     saveState();
     e.target.reset();
     setButtonLoading(btn, false);
@@ -1344,6 +1834,7 @@ function initFirebaseAuthBridge() {
     if (!fbUser) {
       if (isSigningOutManually || state.sessionUser?.uid) {
         state.sessionUser = null;
+        state.sessionLoginAt = 0;
         saveState();
         renderAll();
       }
@@ -1365,6 +1856,7 @@ function initFirebaseAuthBridge() {
     if (!hasPassword) {
       pendingGoogleUser = fbUser;
       state.sessionUser = { uid: fbUser.uid, email, username: record?.username || username, role: record?.role || "user" };
+      state.sessionLoginAt = Date.now();
       saveState();
       renderAll();
       document.getElementById("force-username-input").value = record?.username || "";
@@ -1373,6 +1865,8 @@ function initFirebaseAuthBridge() {
       return;
     }
     state.sessionUser = { uid: fbUser.uid, email, username: record?.username || username, role: record?.role || "user" };
+    state.sessionLoginAt = Date.now();
+    if (record?.role === "main-admin") addLog("Main admin signed in");
     await loadUserPrefsFromCloud(fbUser.uid);
     saveState();
     renderAll();
@@ -1391,12 +1885,11 @@ function initNetworkStatus() {
       banner?.classList.remove("hidden");
     }
   };
-  window.addEventListener("online", () => { update(); showToast("Back online!", "success"); });
+  window.addEventListener("online", () => { update(); flushOfflineQueue(); showToast("Back online!", "success"); });
   window.addEventListener("offline", () => { update(); showToast("You are offline.", "warn"); });
   update();
 }
 
-// ===== SYSTEM THEME LISTENER =====
 function initSystemThemeListener() {
   try {
     const mq = window.matchMedia("(prefers-color-scheme: light)");
@@ -1410,7 +1903,6 @@ function initSystemThemeListener() {
   } catch {}
 }
 
-// ===== KEYBOARD SHORTCUTS =====
 function initKeyboardShortcuts() {
   document.addEventListener("keydown", (e) => {
     const tag = (e.target.tagName || "").toLowerCase();
@@ -1441,6 +1933,14 @@ function initCloudLiveSync() {
     if (!val) { cloudLoaded.songs = true; return; }
     const cloudSongs = asArray(val).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     if (!cloudSongs.length) { cloudLoaded.songs = true; return; }
+    // Conflict detection: agar current open song cloud me change hua
+    if (currentSongId && cloudLoaded.songs) {
+      const localActive = state.songs.find(s => s.id === currentSongId);
+      const cloudActive = cloudSongs.find(s => s.id === currentSongId);
+      if (localActive && cloudActive && JSON.stringify(localActive) !== JSON.stringify(cloudActive)) {
+        showToast(`"${cloudActive.title}" updated from another device.`, "info");
+      }
+    }
     state.songs = cloudSongs;
     cloudLoaded.songs = true;
     saveState();
@@ -1448,7 +1948,9 @@ function initCloudLiveSync() {
     renderSongList();
     if (currentSongId) {
       const active = state.songs.find(s => s.id === currentSongId);
-      if (active) renderSongLyrics(active);
+      if (active && !document.getElementById("modal-song-view")?.classList.contains("hidden")) {
+        renderSongLyrics(active);
+      }
     }
   });
 
@@ -1497,6 +1999,15 @@ function initCloudLiveSync() {
     renderAll();
   });
 
+  firebaseDbInstance.ref("reports").on("value", (snap) => {
+    const val = snap.val();
+    if (!val) return;
+    state.reports = asArray(val);
+    saveState();
+    renderAll();
+    if (!document.getElementById("modal-admin")?.classList.contains("hidden")) renderAdminConsole();
+  });
+
   firebaseDbInstance.ref("logs").on("value", (snap) => {
     const val = snap.val();
     if (!val) return;
@@ -1513,6 +2024,15 @@ function initCloudLiveSync() {
       renderAll();
     }
   });
+
+  firebaseDbInstance.ref("featuredSongId").on("value", (snap) => {
+    const id = snap.val();
+    if (typeof id === "string") {
+      state.featuredSongId = id;
+      saveState();
+      renderAll();
+    }
+  });
 }
 
 // ===== ADMIN PANEL =====
@@ -1525,7 +2045,7 @@ document.querySelectorAll("[data-admin-tab]").forEach(btn => {
   btn.onclick = () => {
     document.querySelectorAll("[data-admin-tab]").forEach(b => b.classList.remove("active"));
     btn.classList.add("active");
-    ["appeals", "suggestions", "admins", "log", "notice"].forEach(t => {
+    ["overview", "appeals", "suggestions", "admins", "log", "notice"].forEach(t => {
       const el = document.getElementById("admin-tab-" + t);
       if (el) el.classList.toggle("hidden", t !== btn.dataset.adminTab);
     });
@@ -1550,12 +2070,75 @@ document.getElementById("btn-clear-announcement").onclick = async () => {
   showToast("Announcement cleared.", "info");
 };
 
+document.getElementById("form-featured-song")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  state.featuredSongId = document.getElementById("select-featured-song").value;
+  saveState();
+  await syncPathToCloud("featuredSongId", state.featuredSongId);
+  renderAll();
+  closeAllModals();
+  showToast("Featured song updated!", "success");
+});
+
 function renderAdminConsole() {
   const me = getCurrentUser();
   const appealsEl = document.getElementById("admin-tab-appeals");
   const sugEl = document.getElementById("admin-tab-suggestions");
   const adminsListEl = document.getElementById("admins-list");
   const logEl = document.getElementById("admin-tab-log");
+
+  // Overview Stats + Duplicates + Reports
+  const statsGrid = document.getElementById("admin-stats-grid");
+  if (statsGrid) {
+    const totalViews = state.songs.reduce((a, s) => a + (s.views || 0), 0);
+    statsGrid.innerHTML = `
+      <div class="stat-card"><strong>${state.songs.length}</strong><span>Songs</span></div>
+      <div class="stat-card"><strong>${state.users.length}</strong><span>Users</span></div>
+      <div class="stat-card"><strong>${state.appeals.filter(a => a.status === "Pending").length}</strong><span>Pending Appeals</span></div>
+      <div class="stat-card"><strong>${totalViews}</strong><span>Total Views</span></div>`;
+  }
+
+  const dupBox = document.getElementById("duplicate-songs-box");
+  if (dupBox) {
+    const map = new Map();
+    state.songs.forEach(s => {
+      const key = `${(s.title || "").toLowerCase().trim()}|${(s.artist || "").toLowerCase().trim()}`;
+      map.set(key, (map.get(key) || 0) + 1);
+    });
+    const dups = [...map.entries()].filter(([, c]) => c > 1);
+    dupBox.innerHTML = dups.length
+      ? `<div class="admin-card"><strong>⚠ Duplicate Songs Detected (${dups.length})</strong><ul style="margin-top:6px; padding-left:18px;">${dups.map(([k]) => `<li>${escapeHtml(k)}</li>`).join("")}</ul></div>`
+      : `<p class="muted small">No duplicate songs detected.</p>`;
+  }
+
+  const reportsBox = document.getElementById("reports-box");
+  if (reportsBox) {
+    reportsBox.innerHTML = state.reports.length
+      ? `<h4 style="margin-bottom:8px;">Reports (${state.reports.length})</h4>` + state.reports.map(r => `
+          <div class="admin-card">
+            <div class="admin-card-row">
+              <span><strong>${escapeHtml(r.type)}</strong> • ${escapeHtml(r.reporter)} • <span class="muted">${escapeHtml(r.status)}</span></span>
+              <button class="btn-danger" data-rep-del="${r.id}">Dismiss</button>
+            </div>
+            <p style="margin-top:6px;">${escapeHtml(r.reason)}</p>
+          </div>`).join("")
+      : `<p class="muted small">No reports.</p>`;
+    reportsBox.querySelectorAll("[data-rep-del]").forEach(b => b.onclick = async () => {
+      state.reports = state.reports.filter(x => x.id !== b.dataset.repDel);
+      saveState();
+      await syncReportsToCloud();
+      renderAll();
+      renderAdminConsole();
+    });
+  }
+
+  // Featured Song select options
+  const featSel = document.getElementById("select-featured-song");
+  if (featSel) {
+    featSel.innerHTML = `<option value="">None</option>` + state.songs.map(s =>
+      `<option value="${escapeHtml(s.id)}" ${s.id === state.featuredSongId ? "selected" : ""}>${escapeHtml(s.title)} — ${escapeHtml(s.artist)}</option>`
+    ).join("");
+  }
 
   if (appealsEl) {
     appealsEl.innerHTML = state.appeals.length
@@ -1750,5 +2333,15 @@ function renderAdminConsole() {
       : `<p class="muted">No activity logged yet.</p>`;
   }
 }
+
+document.getElementById("btn-tour-done")?.addEventListener("click", closeAllModals);
+
+// Global error boundary
+window.addEventListener("error", (e) => {
+  console.error("Global error:", e.error || e.message);
+});
+window.addEventListener("unhandledrejection", (e) => {
+  console.warn("Unhandled promise rejection:", e.reason);
+});
 
 initState();
